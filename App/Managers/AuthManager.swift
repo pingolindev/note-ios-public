@@ -1560,7 +1560,7 @@ final class AuthManager: ObservableObject {
         // 0), but if the server ever widens that flag, say something rather
         // than showing a bare "Your account is deleted, but".
         if parts.isEmpty {
-            return "Your account is deleted. Your subscription may need attention — write to help@support.pingolin.com and we will check it."
+            return "Your account is deleted. Your subscription may need attention. Write to help@support.pingolin.com and we will check it."
         }
         return "Your account is deleted.\n\n" + parts.joined(separator: "\n\n")
     }
@@ -1573,9 +1573,9 @@ final class AuthManager: ObservableObject {
     nonisolated static func erasureNotice(dataErasure: String) -> String? {
         switch dataErasure {
         case "queued":
-            return "Your locations and notes could not be erased at that moment — one of the services was unreachable. The erasure is recorded and will be retried until it goes through. If you want to know that it has, write to privacy@mail.pingolin.com."
+            return "Your notes and locations couldn't be erased just now. It will be retried until it goes through. To check that it has, write to privacy@mail.pingolin.com."
         case "failed":
-            return "We could not record the erasure of your locations and notes, so it may not have happened. Write to privacy@mail.pingolin.com and we will complete it."
+            return "We could not record the erasure of your notes and locations, so it may not have happened. Write to privacy@mail.pingolin.com and we will complete it."
         default:
             // "completed" and "not_applicable": nothing outstanding.
             return nil
@@ -1732,7 +1732,7 @@ final class AuthManager: ObservableObject {
             // The same line as the Track iOS app;
             // never "wrong password".
             case .emailNotVerified:
-                return "Please verify your email address first. Open the link we sent you, then sign in again."
+                return "Verify your email address first. Open the link we sent you, then sign in again."
             }
         }
     }

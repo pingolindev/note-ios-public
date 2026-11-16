@@ -166,7 +166,7 @@ struct SettingsView: View {
                         // the label imply note-android's "Block screenshots".
                         // Apple provides no API to prevent a screenshot, so
                         // claiming to block one would be false.
-                        Text("Covers your notes while Note is not the app in front, so they do not appear in the multitasking switcher. iOS cannot prevent screenshots.")
+                        Text("Hides your notes in the app switcher. iOS can't block screenshots.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Button {
@@ -218,11 +218,11 @@ struct SettingsView: View {
                             // for privacy, so being wrong about delivery is exactly
                             // the wrong place to be vague.
                             if backgroundRefresh == .available {
-                                Text("Polling skips Apple Push Notifications. New shares + reminders appear when iOS schedules a background refresh (typically every 15 min – 1 h) or when you next open Note.")
+                                Text("New shares and reminders appear when iOS refreshes Note in the background, usually every 15 minutes to an hour, or when you next open Note.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             } else {
-                                Text("Background App Refresh is off, so nothing will arrive until you open Note. Polling skips Apple Push Notifications and relies on that refresh.")
+                                Text("Background App Refresh is off, so nothing arrives until you open Note.")
                                     .font(.caption)
                                     .foregroundStyle(Color.a11yError)
                                     .accessibilityIdentifier("polling-background-refresh-off")
@@ -244,7 +244,7 @@ struct SettingsView: View {
                             AppConfiguration.shared.notificationDetail = newLevel
                         }
                         if notificationDetail != .full {
-                            Text("Limits how much decrypted note content appears in reminders, the pinned-note notification, and widgets.")
+                            Text("Limits how much note content appears in reminders, the pinned-note notification and widgets.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -368,7 +368,7 @@ struct SettingsView: View {
                                 Image(systemName: "exclamationmark.shield.fill")
                                     .font(.title)
                                     .foregroundStyle(Color.a11yError)
-                                Text("This device shows signs of having been jailbroken. The list below shows what was detected. Detection is informational today; future releases may restrict sign-in on compromised devices.")
+                                Text("This device shows signs of having been jailbroken.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
@@ -429,8 +429,7 @@ struct DeleteAccountSheet: View {
     /// named the amount): the same facts and the same two ways on (the Track
     /// iOS app's words).
     nonisolated static let unspentCreditText = "Deleting your account destroys the credit on it, and it can't be returned "
-        + "afterwards because the record goes with the account. Write to help@support.pingolin.com to have it "
-        + "refunded first, or delete anyway."
+        + "afterwards. Write to help@support.pingolin.com to have it refunded first, or delete anyway."
 
     /// The circles this account owns in Track go with it, for everyone in them:
     /// track's account deletion destroys owned circles outright, their history
@@ -454,7 +453,7 @@ struct DeleteAccountSheet: View {
             // Someone deleting from Note has no way to know their location
             // history goes with it unless we say so here, before the button.
             Section {
-                Text("This is your Pingolin account, which every Pingolin app shares. Deleting it deletes your data in all of them — Pingolin Note and Pingolin Track — not just this app.")
+                Text("This is your Pingolin account for every Pingolin app. Deleting it deletes your data in both Pingolin Track and Pingolin Note.")
                     .font(.subheadline)
             }
 
@@ -464,7 +463,7 @@ struct DeleteAccountSheet: View {
             // there is no screen left to tell them that on, so it goes here,
             // where they can still act on it.
             Section {
-                Text("Deleting your account also cancels your subscription. If you subscribed through the App Store, only you can cancel that - in Settings, tap your name, then Subscriptions. We cannot do it for you.")
+                Text("Deleting your account cancels any subscription you pay for through us. An App Store subscription is different: only you can cancel it, in your Apple account settings.")
                     .font(.subheadline)
             }
 

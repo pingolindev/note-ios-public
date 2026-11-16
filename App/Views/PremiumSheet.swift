@@ -57,7 +57,7 @@ struct PremiumSheet: View {
         Feature(icon: "internaldrive", title: "10 GB attachment storage",
                 detail: "Free plan caps at 100 MB total."),
         Feature(icon: "person.2.fill", title: "Share notes and notebooks",
-                detail: "End-to-end encrypted, per recipient."),
+                detail: "Only the people you share with can read them."),
         Feature(icon: "bell.fill", title: "Reminders",
                 detail: "Push and email notifications on a schedule."),
     ]

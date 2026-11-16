@@ -201,7 +201,7 @@ struct SharePromptView: View {
                     }
                 }
                 Section {
-                    Text("This will appear in Note as a draft. Open the app to save it to the encrypted vault.")
+                    Text("Open Note to save it to your notes.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

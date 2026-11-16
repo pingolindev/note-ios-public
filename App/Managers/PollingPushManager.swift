@@ -169,7 +169,7 @@ final class PollingPushManager {
                 content.title = newShares.count == 1
                     ? "New note shared with you"
                     : "\(newShares.count) new shares"
-                content.body = "Tap to open Inbox"
+                content.body = "Tap to open Shared with me"
                 content.sound = .default
                 content.categoryIdentifier = PushNotificationManager.categoryShare
                 let req = UNNotificationRequest(

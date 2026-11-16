@@ -71,7 +71,7 @@ final class TwoFactorRefusalTests: XCTestCase {
         XCTAssertEqual(AuthManager.AuthError.twoFactorAttemptEnded.errorDescription,
                        "That sign-in has ended. Please sign in again.")
         XCTAssertEqual(AuthManager.AuthError.emailNotVerified.errorDescription,
-                       "Please verify your email address first. Open the link we sent you, then sign in again.")
+                       "Verify your email address first. Open the link we sent you, then sign in again.")
     }
 
     /// The sign-in screen (and the code sheet) never shows the server's text:
@@ -93,7 +93,7 @@ final class TwoFactorRefusalTests: XCTestCase {
             (URLError(.badServerResponse), "Network error. Check your connection and try again."),
             (MobileError.InvalidInput(message: "bcrypt salt is not base64: \(raw)"), "Couldn't sign in. Please try again."),
             (AuthManager.AuthError.emailNotVerified,
-             "Please verify your email address first. Open the link we sent you, then sign in again."),
+             "Verify your email address first. Open the link we sent you, then sign in again."),
             (AuthManager.AuthError.serverProofRejected, "Couldn't sign in. Please try again."),
         ]
         for (error, line) in cases {

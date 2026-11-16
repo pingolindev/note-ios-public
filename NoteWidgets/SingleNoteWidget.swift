@@ -63,7 +63,7 @@ struct SingleNoteProvider: AppIntentTimelineProvider {
                 title: "Shopping list",
                 updatedAt: Date(),
                 isPinned: false,
-                bodySnippet: "Milk, eggs, bread, coffee — the usual."
+                bodySnippet: "Milk, eggs, bread, coffee"
             ),
             needsConfiguration: false,
             isSignedIn: true
@@ -165,7 +165,7 @@ struct SingleNoteWidgetView: View {
                 .foregroundStyle(Color.brandAccent)
             Text("Tap and hold this widget")
                 .font(.caption.weight(.semibold))
-            Text("→ Edit Widget → choose a note")
+            Text("Then choose Edit Widget to pick a note.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -196,7 +196,7 @@ struct SingleNoteWidgetView: View {
                 .foregroundStyle(.orange)
             Text("Note unavailable")
                 .font(.caption.weight(.semibold))
-            Text("This note may have been deleted, or your snapshot is out of date — open Note to refresh.")
+            Text("This note may have been deleted. Open Note to refresh.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
