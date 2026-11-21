@@ -149,7 +149,7 @@ enum WebAppDeviceState {
             row(id: "push", label: "Push delivery", value: push, section: sectionNotifications),
             row(id: "about", label: "About", value: device.appVersion, section: sectionAbout),
             row(id: "diagnostics", label: "Diagnostics", value: "", section: sectionDiagnostics),
-            row(id: "account", label: "Manage", value: "", section: sectionAccount),
+            row(id: "account", label: "Delete account", value: "", section: sectionAccount),
         ]
 
         return [

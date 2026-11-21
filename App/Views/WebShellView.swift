@@ -1166,7 +1166,15 @@ struct WebShellView: View {
             // re-pushes at the same moment (its DeviceSettingsSheet).
             model.refreshDeviceSnapshot()
         }) {
-            SettingsView(focus: model.settingsSection)
+            // The page's "Delete account" row opens the delete
+            // screen itself. Nothing is deleted without the
+            // screen's own password and confirmation; this
+            // only opens it, like every other section.
+            if model.settingsSection == WebAppDeviceState.sectionAccount {
+                NavigationStack { DeleteAccountSheet() }
+            } else {
+                SettingsView(focus: model.settingsSection)
+            }
         }
         .sheet(isPresented: $model.showPremium, onDismiss: {
             // Clear it, for the same reason settingsSection is cleared: a later

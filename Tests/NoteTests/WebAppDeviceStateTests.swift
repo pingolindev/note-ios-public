@@ -69,7 +69,7 @@ final class WebAppDeviceStateTests: XCTestCase {
         XCTAssertEqual(sections?["account"], "account")
     }
 
-    func testManageRowStillOpensAccountAndDeleteIsTaggedAccount() {
+    func testDeleteAccountRowIsNamedAndTaggedAccount() {
         // `account` is the one section id the page reads rather than echoes:
         // the web editor's SettingsPanel filters it out of the Device list
         // and renders it under the Account heading. Tag account deletion as
@@ -80,7 +80,9 @@ final class WebAppDeviceStateTests: XCTestCase {
         // opens the right sheet, and is silently in the wrong place.
         let rows = WebAppDeviceState.snapshot(device())["rows"] as? [[String: String]]
         let account = rows?.first(where: { $0["id"] == "account" })
-        XCTAssertEqual(account?["label"], "Manage")
+        // Says what it does. The page names the row "Delete account" itself
+        // whatever a shell sends (an older app sends "Manage").
+        XCTAssertEqual(account?["label"], "Delete account")
         XCTAssertEqual(account?["section"], "account")
     }
 
