@@ -44,4 +44,13 @@ final class OpenSourceLicensesTests: XCTestCase {
         XCTAssertEqual(OpenSourceLicensesView.editorSourceCode.absoluteString,
                        "https://github.com/pingolindev/note-web-public")
     }
+
+    /// The editor's components are listed by the editor's build, served beside
+    /// the editor this build loads: production's for production, dev's for dev.
+    func testEditorComponentsLinkIsTheServedEditorsOwnList() {
+        XCTAssertEqual(OpenSourceLicensesView.editorLicenses(webBaseURL: AppEnvironment.production.webBaseURL)?.absoluteString,
+                       "https://note.pingolin.com/licenses.html")
+        XCTAssertEqual(OpenSourceLicensesView.editorLicenses(webBaseURL: AppEnvironment.development.webBaseURL)?.absoluteString,
+                       "https://note.pingolindev.com/licenses.html")
+    }
 }

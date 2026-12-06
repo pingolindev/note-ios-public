@@ -52,7 +52,8 @@ final class WebShellKeyBridgeTests: XCTestCase {
         XCTAssertFalse(script.contains("setItem('pingolin_note_sign_secret'"))
         XCTAssertTrue(script.contains("s.removeItem('pingolin_note_sharing_priv')"))
         XCTAssertTrue(script.contains("s.removeItem('pingolin_note_sign_secret')"))
-        XCTAssertTrue(script.contains("window.__pingolinKeyBridge=Object.freeze({version:1,signing:true})"))
+        // No root here (no vault key v2): the shell opens no share sealed alone.
+        XCTAssertTrue(script.contains("window.__pingolinKeyBridge=Object.freeze({version:1,signing:true,sealsAlone:false})"))
     }
 
     func testWithoutASigningKeyTheMarkerSaysSoAndNoPublicKeyIsLeftBehind() throws {
@@ -60,6 +61,26 @@ final class WebShellKeyBridgeTests: XCTestCase {
         let script = try XCTUnwrap(WebAppKeyHandoff.buildScript(keys: keys, origin: origin))
         XCTAssertTrue(script.contains("signing:false"))
         XCTAssertTrue(script.contains("s.removeItem('pingolin_note_sign_public')"))
+    }
+
+    /// Post-quantum: vault key v2 is handed over when the device holds the root,
+    /// and never the root itself.
+    func testVaultKeyV2IsHandedOverAndNeverTheRoot() throws {
+        let keys = WebAppKeyHandoff.Keys(vaultKeyB64: "VkFVTFQ=", sharingPubB64: "UFVC", signPublicB64: nil,
+                                         vaultV2B64: "VjJLRVk=")
+        let script = try XCTUnwrap(WebAppKeyHandoff.buildScript(keys: keys, origin: origin))
+        // The root is here: the shell opens a share sealed alone.
+        XCTAssertTrue(script.contains("sealsAlone:true"))
+        XCTAssertTrue(script.contains("s.setItem('pingolin_note_vault_v2','VjJLRVk=');"))
+        XCTAssertFalse(script.contains("pingolin_note_pq_root"))
+
+        for v2 in [nil, "x');alert(1);//"] {
+            let without = WebAppKeyHandoff.Keys(vaultKeyB64: "VkFVTFQ=", sharingPubB64: "UFVC", signPublicB64: nil,
+                                                vaultV2B64: v2)
+            let script = try XCTUnwrap(WebAppKeyHandoff.buildScript(keys: without, origin: origin))
+            XCTAssertFalse(script.contains("setItem('pingolin_note_vault_v2'"))
+            XCTAssertTrue(script.contains("s.removeItem('pingolin_note_vault_v2');"))
+        }
     }
 
     func testNothingIsHandedOverFromMalformedValues() {
@@ -222,6 +243,214 @@ final class WebShellKeyBridgeTests: XCTestCase {
             let r = await WebKeyBridge.handle(request, keys: source(a, seed: seed))
             XCTAssertEqual(r.failure, .invalidRequest, "\(bad)")
         }
+    }
+
+    // MARK: - sealShareKey (post-quantum)
+
+    /// pingolin-crypto tests/data/xwing-vectors.json, kem_key_statements[0]: an account's published
+    /// X-Wing key and its statement, signed by that account's signing key.
+    private static let statementAccount = "c6bf1425-041c-5c3f-5016-d4c3d3e45313"
+    private static let statementSharing = "467985c445470592e8917f0fa233b1225d922a4d9bee99337fc2e19773e36abd"
+    private static let statementSigner = "9fab0edd142f3c1efb5e94f533987ea6fa5f7d7279ead3da947502b0633e9661"
+    private static let statementSignature = "aa86fd9c55f1c33f2a6e28d24c731b2d28a32a47252b77dd987d53f95c4f2f3863bccea843b69e41e2e3a2f3cb2d929e1054de213afed78e119435e4cf5fe205"
+    private static let statementKem =
+        "e1935c71f75511771cb8b35697729f35172357d7529b043aeaf9c840a5be82144480bb8b5b2c017f748f76b03ba14a3a" +
+        "d2e454f70a851c05574bc015db6165cdd3c8eda462d0c74ae8d951dca70ad2f4a222c9584a391c73cc1feae9baa666c4" +
+        "0fc882a9b55d887879ecbc2818d12cc7e5032f6960babc7dfa16c885771974c7929b65164095631c952070d49b1ae1ca" +
+        "8ec16202dc5596c24d605679b9e5af79c3043dca9b28134038740382f73ec842b96fa032a6fab5a85932a8f8cb08745f" +
+        "f2570aad415ade8c45faab377d1b6fc957ba18c84b35986ea44660b8c05fb7a4cfef524e7c80855274c3e8b2788dd020" +
+        "2cd2a73e6a75b1421e6cc2c871a78ef3935528b09a7c206a0032a19326b259d282e3fb5a8b0ab8553b186f9263ee37c4" +
+        "f63134c7e9949b8688ccdb6ab544ccfc315f6f23953bdc89a3321123b6814f8b8acb411d0207323fe27f5cd966eaa754" +
+        "0fa405ae749564858d938673c4b37434d8a39b4358d94a8a3f663d9004ae8f18855b6ac188f1321e041d0cba58a3b214" +
+        "644b16952c9cf906576243798710105401782631bbf3ec09a932a3e65bb1084c1735b0a73ab0b2d8a017c06300eb604f" +
+        "715a9e048b2a5f89007316619313b25ac6376a1b2b3e920a9fc0ca7fbb26c1f2649a5c85e3fb5a5073a6f7e46ca8e09f" +
+        "05f2cf150b7508e48481602e185b5d70d6ae49f44c5410b325f4a8f6e32a9bc530eb091a72467b486012e0441e531128" +
+        "1076ba8408022a0123ba15c07a084d7394c895e0192e7c2b5b7a7c93ac289d17c716ba53070c807eb998220559406ca9" +
+        "6f2679cd50bb37f14e19a37a6eb490ed3a8960856c7122c2da090fff68b6a1d22855b988d1e36d924604b639487138c9" +
+        "c4126cf3e7c5e098a97f8479bfda7ad9eb7b712c446ca7aa3ad834b4f8b5606021d4327c0cd90b610815d42816a8b7b0" +
+        "8bda5aaed37ea4d41c00609b677227b74527ed7b337918696aca865dcab4437cbb224233f0340ed82875c17c2571b5ad" +
+        "2dab926b319431f3b5d16c3aabeb699e618cd978347bf65080522a8f9b59e956cf98512038e9c0d5a6340331a181dc0b" +
+        "0ed2cdc663a1d91833bcda252ddb56a00b758123c9ce350c53db77907bc5b5d3156b6c168ea5c79a13016299332daa0c" +
+        "14da55b761b9c818bc2a7c3e010261f9c6ce4d0375d0c57f00943d327b2825b5615ca15d82796b9984672dd76f67dc5d" +
+        "29818e241b2f9557c8dbd33e8477a963c58d87c51166491e62c552d755999362687f64951f90640e842aa1a58ed64086" +
+        "2b391c6e58360ebb3496433306a171ec9a5914d3926d3b73d95298be2a3128980e3279629e6b8d07b7ab7f006a88c61f" +
+        "2c10caf9d70be5b0a3b2070b77f3b5235c0841652cf1ea13a35a57f7bc51f3e719ed2294dc713f840439a5e62a5d46bc" +
+        "ad574490f59600235b8711873e452a4b5a30380ca9e5560b578aac748778c7736718e53d6e25c2cf97746db01b26e95d" +
+        "7b13a59304801ed48c18f4a5eb94773a250b2b1452547c0115132bc7537d32a1abf0473883a05a5ce13a0ee00b65c246" +
+        "e87b07b299a729e222e2f9c213d7c2fe65a08548a96371859da90105c64547291b4be48eff0647393b4095e72176d765" +
+        "dff34a5436aa55c3a291292fa6439810174d8a6afc6b39d9e83303090a8b7bf17d40383a0f5305802b4d8ad80afb1d1f" +
+        "33bbb1955d0bedf9e93ba70189ce6e52"
+
+    private func sealRequest(sender: String = "5f2b8e2a-3c1d-4e5f-9a6b-7c8d9e0f1a2b") -> [String: Any] {
+        [
+            "op": "sealShareKey",
+            "contentKey": Data(repeating: 5, count: 32).base64EncodedString(),
+            "itemId": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f",
+            "generation": NSNumber(value: 2),
+            "senderUserId": sender,
+            "recipientUserId": Self.statementAccount,
+            "recipientSharingPublicKey": Self.statementSharing,
+            "recipientSigningPublicKey": Self.statementSigner,
+            "recipientKemPublicKey": Self.statementKem,
+            "kemKeySignature": Self.statementSignature,
+        ]
+    }
+
+    func testSealShareKeySealsToAKeyTheRecipientsStatementVouchesFor() async throws {
+        let seed = Data(repeating: 7, count: 32).base64EncodedString()
+        let sealed = try await WebKeyBridge.handle(sealRequest(), keys: source(Account(), seed: seed)).get()
+        XCTAssertEqual((sealed["pqWrappedKey"] as? String).flatMap { Data(base64Encoded: $0) }?.count, 1193,
+                       "an X-Wing seal of a 32-byte key")
+        XCTAssertTrue(InvitationFinisher.isHex(sealed["pqWrapSignature"] as? String ?? "", length: 128))
+
+        // Under another signing key than the one the statement is signed with, or for another
+        // account or sharing key than it names: no seal, which is an answer and not an error.
+        for (field, value) in [
+            ("recipientSigningPublicKey", String(repeating: "ab", count: 32)),
+            ("recipientUserId", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"),
+            ("recipientSharingPublicKey", String(repeating: "cd", count: 32)),
+        ] {
+            var request = sealRequest()
+            request[field] = value
+            let none = try await WebKeyBridge.handle(request, keys: source(Account(), seed: seed)).get()
+            XCTAssertTrue(none["pqWrappedKey"] is NSNull, field)
+            XCTAssertNil(none["pqWrapSignature"], field)
+        }
+    }
+
+    func testSealShareKeyRefusesAnotherSenderAMissingSeedAndMalformedFields() async {
+        let seed = Data(repeating: 7, count: 32).base64EncodedString()
+        let other = await WebKeyBridge.handle(sealRequest(sender: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"),
+                                              keys: source(Account(), seed: seed))
+        XCTAssertEqual(other.failure, .senderMismatch)
+        let noSeed = await WebKeyBridge.handle(sealRequest(), keys: source(Account(), seed: nil))
+        XCTAssertEqual(noSeed.failure, .signingUnavailable)
+        for (field, bad) in [
+            ("contentKey", Data(repeating: 5, count: 31).base64EncodedString() as Any),
+            ("contentKey", "not base64!" as Any),
+            ("generation", NSNumber(value: -1) as Any),
+            ("recipientKemPublicKey", String(Self.statementKem.dropLast(2)) as Any),
+            ("kemKeySignature", "zz" + String(Self.statementSignature.dropFirst(2)) as Any),
+            ("recipientSigningPublicKey", 7 as Any),
+        ] {
+            var request = sealRequest()
+            request[field] = bad
+            let r = await WebKeyBridge.handle(request, keys: source(Account(), seed: seed))
+            XCTAssertEqual(r.failure, .invalidRequest, field)
+        }
+    }
+
+    func testCheckShareSealAsksTheSDKForTheSignedInAccountAndPassesOnlyAVerdict() async throws {
+        var asked: [WebKeyBridge.ShareSealCheck] = []
+        var answer = "same"
+        var keys = source(Account())
+        keys.checkShareSeal = { asked.append($0); return answer }
+        let seal = Data(repeating: 1, count: 1193).base64EncodedString()
+        let request: [String: Any] = [
+            "op": "checkShareSeal", "contentKey": Data(repeating: 5, count: 32).base64EncodedString(),
+            "seal": seal, "signature": String(repeating: "AB", count: 64), "signer": String(repeating: "cd", count: 32),
+            "senderUserId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "itemId": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f",
+            "generation": NSNumber(value: 3),
+        ]
+        let same = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertEqual(same["verdict"] as? String, "same")
+        XCTAssertEqual(asked, [WebKeyBridge.ShareSealCheck(
+            contentKey: Data(repeating: 5, count: 32), seal: seal, signature: String(repeating: "ab", count: 64),
+            signer: String(repeating: "cd", count: 32), sender: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            recipient: "5f2b8e2a-3c1d-4e5f-9a6b-7c8d9e0f1a2b", itemId: "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f", generation: 3)])
+
+        answer = "another"
+        let another = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertEqual(another["verdict"] as? String, "another")
+        answer = "something else"
+        let odd = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertEqual(odd["verdict"] as? String, "aside")
+
+        for (field, bad) in [("contentKey", "not base64!" as Any), ("seal", 7 as Any), ("signer", "zz" as Any),
+                             ("generation", NSNumber(value: -1) as Any)] {
+            var malformed = request
+            malformed[field] = bad
+            let r = await WebKeyBridge.handle(malformed, keys: keys)
+            XCTAssertEqual(r.failure, .invalidRequest, field)
+        }
+        let signedOut = await WebKeyBridge.handle(request, keys: source(Account(), userId: nil))
+        XCTAssertEqual(signedOut.failure, .signedOut)
+    }
+
+    // MARK: - The seal signature's ML-DSA half
+
+    func testSealShareKeyHandsBackTheShellsMlDsaHalf() async throws {
+        let seed = Data(repeating: 7, count: 32).base64EncodedString()
+        var keys = source(Account(), seed: seed)
+        var asked: [(String, String, UInt32, String)] = []
+        keys.sealHalf = { _, _, recipient, item, generation, kem in
+            asked.append((recipient, item, generation, kem))
+            return String(repeating: "ee", count: 3309)
+        }
+        let sealed = try await WebKeyBridge.handle(sealRequest(), keys: keys).get()
+        XCTAssertEqual(sealed["pqWrapSignatureMldsa"] as? String, String(repeating: "ee", count: 3309))
+        XCTAssertEqual(asked.count, 1)
+        XCTAssertEqual(asked.first?.0, Self.statementAccount)
+        XCTAssertEqual(asked.first?.1, "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f")
+        XCTAssertEqual(asked.first?.2, 2)
+        XCTAssertEqual(asked.first?.3, Self.statementKem.lowercased())
+        keys.sealHalf = { _, _, _, _, _, _ in nil }
+        let plain = try await WebKeyBridge.handle(sealRequest(), keys: keys).get()
+        XCTAssertTrue(plain["pqWrapSignatureMldsa"] is NSNull, "no half from the shell: the page sends none")
+    }
+
+    func testSealChecksPassTheHalfAndThePagesPinnedKeyBothOrNeither() async throws {
+        var asked: [WebKeyBridge.ShareSealCheck] = []
+        var keys = source(Account())
+        keys.checkShareSeal = { asked.append($0); return "same" }
+        var request: [String: Any] = [
+            "op": "checkShareSeal", "contentKey": Data(repeating: 5, count: 32).base64EncodedString(),
+            "seal": Data(repeating: 1, count: 1193).base64EncodedString(), "signature": String(repeating: "ab", count: 64),
+            "signer": String(repeating: "cd", count: 32), "senderUserId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "itemId": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f", "generation": NSNumber(value: 3),
+            "mldsaSignature": String(repeating: "AB", count: 3309), "signerMldsa": String(repeating: "cd", count: 1952),
+        ]
+        _ = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertEqual(asked.last?.mldsaSignature, String(repeating: "ab", count: 3309))
+        XCTAssertEqual(asked.last?.signerMldsa, String(repeating: "cd", count: 1952))
+        request["signerMldsa"] = "zz"
+        _ = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertNil(asked.last?.mldsaSignature, "a malformed pinned key: neither goes")
+        XCTAssertNil(asked.last?.signerMldsa)
+        request.removeValue(forKey: "signerMldsa")
+        request.removeValue(forKey: "mldsaSignature")
+        _ = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertNil(asked.last?.mldsaSignature, "an older page sends none")
+    }
+
+    /// Seals alone: the shell opens a share whose key is only the seal for the signed-in
+    /// account, and hands the page the key, or null.
+    func testOpenShareSealAsksTheSDKForTheSignedInAccountAndHandsBackTheKey() async throws {
+        var asked: [WebKeyBridge.ShareSealCheck] = []
+        var answer: Data? = Data(repeating: 9, count: 32)
+        var keys = source(Account())
+        keys.openShareSeal = { asked.append($0); return answer }
+        let seal = Data(repeating: 1, count: 1193).base64EncodedString()
+        let request: [String: Any] = [
+            "op": "openShareSeal", "seal": seal, "signature": String(repeating: "AB", count: 64),
+            "signer": String(repeating: "cd", count: 32), "senderUserId": "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+            "itemId": "c3d4e5f6-a7b8-4c9d-8e0f-1a2b3c4d5e6f", "generation": NSNumber(value: 3),
+        ]
+        let opened = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertEqual(opened["key"] as? String, Data(repeating: 9, count: 32).base64EncodedString())
+        XCTAssertEqual(asked.first?.recipient, "5f2b8e2a-3c1d-4e5f-9a6b-7c8d9e0f1a2b")
+        XCTAssertEqual(asked.first?.signature, String(repeating: "ab", count: 64))
+
+        answer = nil
+        let none = try await WebKeyBridge.handle(request, keys: keys).get()
+        XCTAssertTrue(none["key"] is NSNull)
+
+        var malformed = request
+        malformed["signer"] = "zz"
+        let refused = await WebKeyBridge.handle(malformed, keys: keys)
+        XCTAssertEqual(refused.failure, .invalidRequest)
+        let signedOut = await WebKeyBridge.handle(request, keys: source(Account(), userId: nil))
+        XCTAssertEqual(signedOut.failure, .signedOut)
     }
 
     func testPreviousVaultKeysAndUnknownOps() async throws {

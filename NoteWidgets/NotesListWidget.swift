@@ -163,7 +163,7 @@ struct NotesListWidgetView: View {
                                 .font(.subheadline)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
-                            Text(row.updatedAt, style: .relative)
+                            EditedTime(date: row.updatedAt)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }

@@ -40,6 +40,16 @@ import PingolinNoteSDK
 ///   op `signShareWrap`     {senderUserId, recipientUserId,
 ///                           itemId, contentKeyVersion,
 ///                           wrappedKey}                      -> {signature: hex}
+///   op `sealShareKey`      {contentKey, itemId, generation,
+///                           senderUserId, recipientUserId,
+///                           recipientSharingPublicKey,
+///                           recipientSigningPublicKey,
+///                           recipientKemPublicKey,
+///                           kemKeySignature}                 -> {pqWrappedKey: b64, pqWrapSignature: hex}
+///                                                               | {pqWrappedKey: null}
+///   op `checkShareSeal`    {contentKey, seal, signature,
+///                           signer, senderUserId, itemId,
+///                           generation}                      -> {verdict: 'same' | 'another' | 'aside'}
 ///   op `previousVaultKeys` {}                                -> {keys: [b64]}
 ///   op `keptTrust`         {v: 1, account}                   -> {v: 1, account, state: 'copy',
 ///                                                                 pins, floors, owners}
@@ -82,6 +92,18 @@ import PingolinNoteSDK
 ///  - `signShareWrap` never signs caller-chosen bytes: the SDK builds the
 ///    canonical `pingolin.sig.v1.note_share_invite` input from the fields, and
 ///    the sender must be the signed-in account.
+///  - `sealShareKey` (post-quantum) seals a 32-byte content key the page
+///    already holds to the recipient's X-Wing key and signs only the
+///    canonical `pingolin.sig.v1.note_share_invite.xwing` digest over that
+///    seal, which the SDK builds itself; only to a key the recipient's own
+///    account statement vouches for under the signing key the page pinned
+///    for them (no seal otherwise, which is an answer). Same sender rule as
+///    `signShareWrap`.
+///  - `checkShareSeal` (post-quantum) says what a share's X-Wing seal holds
+///    against the content key the page opened: the same key, another key (the
+///    page refuses the share), or set aside. The account's root stays in the
+///    SDK; only the verdict comes back, for a seal addressed to the signed-in
+///    account.
 ///  - `previousVaultKeys` returns derived vault keys only, never the recovered
 ///    private keys they come from.
 enum WebKeyBridge {
@@ -103,6 +125,32 @@ enum WebKeyBridge {
         var clearSeals: (String, Double) async -> Bool = { _, _ in false }
         /// No copy of this account's pins for the finisher until a keep lands.
         var dropKeptPins: (String) async -> Void = { _ in }
+        /// What a share's X-Wing seal says about the key its box opened to: "same",
+        /// "another" or "aside", with this account's root, which never leaves the SDK.
+        var checkShareSeal: (ShareSealCheck) -> String = { _ in "aside" }
+        /// Seals alone: a share's content key from its seal when it has no box, with this
+        /// account's root or a restored earlier one, which never leave the SDK; nil for anything else.
+        var openShareSeal: (ShareSealCheck) -> Data? = { _ in nil }
+        /// The ML-DSA half of a seal's signature (seal base64, sender, recipient, item,
+        /// generation, the recipient's X-Wing key hex), by this account's root, which never leaves
+        /// the SDK; nil without one, and the seal goes with its Ed25519 half alone.
+        var sealHalf: (String, String, String, String, UInt32, String) -> String? = { _, _, _, _, _, _ in nil }
+    }
+
+    /// The fields of a `checkShareSeal`, the recipient being the signed-in account.
+    struct ShareSealCheck: Equatable {
+        var contentKey: Data
+        var seal: String
+        var signature: String
+        var signer: String
+        var sender: String
+        var recipient: String
+        var itemId: String
+        var generation: UInt32
+        /// The seal signature's ML-DSA half and the sender's ML-DSA key as the page pinned
+        /// it, both hex; with either missing, the Ed25519 half decides.
+        var mldsaSignature: String? = nil
+        var signerMldsa: String? = nil
     }
 
     enum Failure: String, Error {
@@ -132,8 +180,35 @@ enum WebKeyBridge {
             return await SealStore(files: files, lock: AppGroupLock.seals())
                 .clear(account, upTo: upTo, pins: KeptPinsMirror.pins(account, in: files))
         },
-        dropKeptPins: { await KeptWebTrustStore.shared.dropPinsCopy($0) }
+        dropKeptPins: { await KeptWebTrustStore.shared.dropPinsCopy($0) },
+        checkShareSeal: { c in
+            SDKCrypto.cryptoManager.checkNoteShareSeal(
+                contentKey: c.contentKey, sealBase64: c.seal, signatureHex: c.signature, signerHex: c.signer,
+                senderUserId: c.sender, recipientUserId: c.recipient, itemId: c.itemId, generation: c.generation,
+                pqWrapSignatureMldsaHex: c.mldsaSignature, signerMldsaPubkeyHex: c.signerMldsa)
+        },
+        openShareSeal: { c in
+            SDKCrypto.cryptoManager.openNoteShareSeal(
+                sealBase64: c.seal, signatureHex: c.signature, signerHex: c.signer,
+                senderUserId: c.sender, recipientUserId: c.recipient, itemId: c.itemId, generation: c.generation,
+                pqWrapSignatureMldsaHex: c.mldsaSignature, signerMldsaPubkeyHex: c.signerMldsa)
+        },
+        sealHalf: { seal, sender, recipient, item, generation, kem in
+            SDKCrypto.cryptoManager.noteShareSealMldsaHalf(
+                sealBase64: seal, senderUserId: sender, recipientUserId: recipient, itemId: item,
+                generation: generation, recipientKemPubkeyHex: kem)
+        }
     )
+
+    /// A seal check's ML-DSA fields from the page, both or neither: the half (3309 bytes) and
+    /// the sender's pinned ML-DSA key (1952 bytes), hex. Anything else is nothing, and the
+    /// Ed25519 half decides.
+    static func mldsaFields(_ request: [String: Any]) -> (signature: String, signer: String)? {
+        guard let half = request["mldsaSignature"] as? String, InvitationFinisher.isHex(half, length: 6618),
+              let signer = request["signerMldsa"] as? String, InvitationFinisher.isHex(signer, length: 3904)
+        else { return nil }
+        return (half.lowercased(), signer.lowercased())
+    }
 
     /// The page's op `previousVaultKeys`. The first call of a session is the
     /// start-up load. The page asks again only when it comes back with notes
@@ -225,6 +300,82 @@ enum WebKeyBridge {
             } catch {
                 return .failure(.invalidRequest)
             }
+
+        case "sealShareKey":
+            guard let keyB64 = request["contentKey"] as? String, keyB64.count <= 64,
+                  let contentKey = Data(base64Encoded: keyB64), contentKey.count == 32,
+                  let itemId = request["itemId"] as? String, itemId.count <= 64,
+                  let generation = uint32(request["generation"]),
+                  let sender = request["senderUserId"] as? String,
+                  let recipient = request["recipientUserId"] as? String, recipient.count <= 64,
+                  let sharing = request["recipientSharingPublicKey"] as? String,
+                  InvitationFinisher.isHex(sharing, length: 64),
+                  let signing = request["recipientSigningPublicKey"] as? String,
+                  InvitationFinisher.isHex(signing, length: 64),
+                  let kem = request["recipientKemPublicKey"] as? String,
+                  InvitationFinisher.isHex(kem, length: 2432),
+                  let statement = request["kemKeySignature"] as? String,
+                  InvitationFinisher.isHex(statement, length: 128)
+            else { return .failure(.invalidRequest) }
+            guard let me = keys.userId(), sameUUID(sender, me) else { return .failure(.senderMismatch) }
+            guard let seedB64 = keys.signingSeedBase64(), let seed = Data(base64Encoded: seedB64),
+                  seed.count == 32 || seed.count == 64
+            else { return .failure(.signingUnavailable) }
+            // Not sealing is an answer, as for the page's own sealShareContentKey: the
+            // classical box then goes alone.
+            guard let sealed = PingolinNoteSDK.sealNoteShareContentKey(
+                contentKey: contentKey, itemId: itemId, generation: generation,
+                // The page's own spelling of our id, as in `signShareWrap`.
+                senderUserId: sender, recipientUserId: recipient,
+                recipientSharingPubkeyHex: sharing.lowercased(), recipientSigningPubkeyHex: signing.lowercased(),
+                recipientKemPubkeyHex: kem.lowercased(), kemStatementSignatureHex: statement.lowercased(),
+                secretSeed: seed)
+            else { return .success(["pqWrappedKey": NSNull()]) }
+            // The signature's ML-DSA half, by this account's root, when it makes one.
+            let half = keys.sealHalf(sealed.pqWrappedKeyB64, sender, recipient, itemId, generation, kem.lowercased())
+            return .success([
+                "pqWrappedKey": sealed.pqWrappedKeyB64,
+                "pqWrapSignature": sealed.pqWrapSignatureHex,
+                "pqWrapSignatureMldsa": half.map { $0 as Any } ?? NSNull(),
+            ])
+
+        case "checkShareSeal":
+            guard let keyB64 = request["contentKey"] as? String, keyB64.count <= 64,
+                  let contentKey = Data(base64Encoded: keyB64), contentKey.count == 32,
+                  let seal = request["seal"] as? String, seal.count <= 4096, Data(base64Encoded: seal) != nil,
+                  let signature = request["signature"] as? String, InvitationFinisher.isHex(signature, length: 128),
+                  let signer = request["signer"] as? String, InvitationFinisher.isHex(signer, length: 64),
+                  let sender = request["senderUserId"] as? String, sender.count <= 64,
+                  let itemId = request["itemId"] as? String, itemId.count <= 64,
+                  let generation = uint32(request["generation"])
+            else { return .failure(.invalidRequest) }
+            guard let me = keys.userId() else { return .failure(.signedOut) }
+            let mldsa = Self.mldsaFields(request)
+            let verdict = keys.checkShareSeal(ShareSealCheck(
+                contentKey: contentKey, seal: seal, signature: signature.lowercased(), signer: signer.lowercased(),
+                sender: sender, recipient: me, itemId: itemId, generation: generation,
+                mldsaSignature: mldsa?.signature, signerMldsa: mldsa?.signer))
+            return .success(["verdict": ["same", "another"].contains(verdict) ? verdict : "aside"])
+
+        case "openShareSeal":
+            // Seals alone: a share whose key is only the seal, addressed to the signed-in
+            // account, opened under the signer the page names (its pin, or the directory's key at
+            // a first contact). The key goes to the page, as the box ops give it.
+            guard let seal = request["seal"] as? String, seal.count <= 4096, Data(base64Encoded: seal) != nil,
+                  let signature = request["signature"] as? String, InvitationFinisher.isHex(signature, length: 128),
+                  let signer = request["signer"] as? String, InvitationFinisher.isHex(signer, length: 64),
+                  let sender = request["senderUserId"] as? String, sender.count <= 64,
+                  let itemId = request["itemId"] as? String, itemId.count <= 64,
+                  let generation = uint32(request["generation"])
+            else { return .failure(.invalidRequest) }
+            guard let me = keys.userId() else { return .failure(.signedOut) }
+            let mldsa = Self.mldsaFields(request)
+            let opened = keys.openShareSeal(ShareSealCheck(
+                contentKey: Data(), seal: seal, signature: signature.lowercased(), signer: signer.lowercased(),
+                sender: sender, recipient: me, itemId: itemId, generation: generation,
+                mldsaSignature: mldsa?.signature, signerMldsa: mldsa?.signer))
+            guard let opened, opened.count == 32 else { return .success(["key": NSNull()]) }
+            return .success(["key": opened.base64EncodedString()])
 
         case "previousVaultKeys":
             return .success(["keys": await keys.previousVaultKeys()])

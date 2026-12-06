@@ -62,7 +62,9 @@ final class SessionCatchUpTests: XCTestCase {
                 now: { [weak self] in self?.now ?? Date() },
                 stamp: { [weak self] in self?.session ?? AuthManager.SessionStamp(account: nil, refreshToken: nil) },
                 refresh: { [weak self] in await self?.refresh() ?? .noAnswer },
-                reseed: { [weak self] in self?.reseeds += 1 },
+                // On the main actor: the re-seed and the evaluation after it are one step, so `settle` can't
+                // stop between them.
+                reseed: { @MainActor [weak self] in self?.reseeds += 1 },
                 refused: { [weak self] stamp in
                     self?.refusedFor.append(stamp)
                     return self?.refusalEnds ?? false
@@ -99,22 +101,26 @@ final class SessionCatchUpTests: XCTestCase {
         }
     }
 
-    /// Lets the attempt's main-actor task run to its end.
-    private func settle() async {
-        try? await Task.sleep(for: .milliseconds(80))
+    /// Waits until no attempt is out (the next retry is pending, or the catch-up has stopped), 2 s at most. Returns at
+    /// once when none went out. It looks from the main actor, so only between the attempt's main-actor steps.
+    private func settle(_ world: World) async {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while world.catchUp.isRetrying, !world.hasPending, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
     }
 
     func testTheNetworkComingBackCatchesUpOnlyWhenStale() async {
         let world = World()
         world.stale = false
         world.center.post(name: .pingolinNetworkRegained, object: nil)
-        await settle()
+        await settle(world)
         XCTAssertEqual(world.refreshes, 0, "a fresh token: nothing")
 
         world.stale = true
         world.answers = [.refreshed]
         world.center.post(name: .pingolinNetworkRegained, object: nil)
-        await settle()
+        await settle(world)
         XCTAssertEqual(world.refreshes, 1)
         XCTAssertEqual(world.reseeds, 1)
         XCTAssertFalse(world.catchUp.isRetrying, "fresh again: nothing pending")
@@ -153,7 +159,7 @@ final class SessionCatchUpTests: XCTestCase {
         world.catchUp.evaluate()
         for _ in 0..<5 {
             world.fire()
-            await settle()
+            await settle(world)
         }
         XCTAssertEqual(world.refreshes, 5)
         XCTAssertEqual(world.delays, [1, 2, 4, 30, 30, 30])
@@ -166,9 +172,9 @@ final class SessionCatchUpTests: XCTestCase {
         world.answers = [.noAnswer, .refreshed]
         world.catchUp.evaluate()
         world.fire()
-        await settle()
+        await settle(world)
         world.fire()
-        await settle()
+        await settle(world)
         XCTAssertFalse(world.catchUp.isRetrying)
         XCTAssertEqual(world.reseeds, 1)
         XCTAssertEqual(world.delays, [1, 2])
@@ -181,7 +187,7 @@ final class SessionCatchUpTests: XCTestCase {
         let world = World()
         world.answers = [.noAnswer]
         world.center.post(name: .pingolinNetworkRegained, object: nil)
-        await settle()
+        await settle(world)
         XCTAssertEqual(world.refreshes, 1)
         XCTAssertTrue(world.catchUp.isRetrying, "still stale, in the foreground")
         XCTAssertEqual(world.delays, [1])
@@ -192,13 +198,13 @@ final class SessionCatchUpTests: XCTestCase {
         world.catchUp.evaluate()
         world.foreground = false
         world.fire()
-        await settle()
+        await settle(world)
         XCTAssertFalse(world.catchUp.isRetrying)
         world.foreground = true
         world.catchUp.evaluate()
         world.stale = false
         world.fire()
-        await settle()
+        await settle(world)
         XCTAssertFalse(world.catchUp.isRetrying)
         XCTAssertEqual(world.refreshes, 0)
     }
@@ -213,7 +219,7 @@ final class SessionCatchUpTests: XCTestCase {
         world.catchUp.evaluate()
         world.fire()
         world.session = AuthManager.SessionStamp(account: "b", refreshToken: nil)
-        try? await Task.sleep(for: .seconds(0.4))
+        await settle(world)
         XCTAssertEqual(world.refusedFor, [startedUnder], "the stamp taken when the attempt started")
         XCTAssertEqual(world.reseeds, 0)
         XCTAssertFalse(world.catchUp.isRetrying)
@@ -231,7 +237,7 @@ final class SessionCatchUpTests: XCTestCase {
         world.catchUp.evaluate()
         for _ in 0..<9 {
             world.fire()
-            await settle()
+            await settle(world)
         }
         XCTAssertEqual(world.attemptsAt.map { Int($0.timeIntervalSince(expiry).rounded()) },
                        [-89, -87, -83, -53, -23, 1, 3, 7, 37])
@@ -246,12 +252,12 @@ final class SessionCatchUpTests: XCTestCase {
         world.answers = [.refused, .refused]
         world.catchUp.evaluate()
         world.fire()
-        await settle()
+        await settle(world)
         XCTAssertEqual(world.refusedFor.count, 1)
         XCTAssertTrue(world.catchUp.isRetrying, "still stale: the next retry is pending")
         world.refusalEnds = true
         world.fire()
-        await settle()
+        await settle(world)
         XCTAssertEqual(world.refusedFor.count, 2)
         XCTAssertFalse(world.catchUp.isRetrying, "this one ended the session")
         XCTAssertEqual(world.delays, [1, 2])
@@ -266,7 +272,7 @@ final class SessionCatchUpTests: XCTestCase {
         world.center.post(name: .pingolinNetworkRegained, object: nil)
         world.catchUp.evaluate()
         world.fire()
-        try? await Task.sleep(for: .seconds(0.6))
+        await settle(world)
         XCTAssertEqual(world.refreshes, 1)
         XCTAssertEqual(world.reseeds, 1)
         XCTAssertFalse(world.catchUp.isRetrying)

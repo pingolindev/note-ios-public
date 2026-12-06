@@ -151,7 +151,7 @@ struct SingleNoteWidgetView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             Spacer(minLength: 0)
-            Text(note.updatedAt, style: .relative)
+            EditedTime(date: note.updatedAt)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }

@@ -130,6 +130,9 @@ struct NoteApp: App {
                     // Mirrors android MainActivity.onCreate.
                     if phase == .active, authManager.isAuthenticated {
                         QuotaManager.shared.refresh()
+                        // Photos, videos or PDFs shared into Note while it was
+                        // away open in a new note (SharedInFiles).
+                        WebShellModel.shared.openPendingShare()
                         // Foregrounding drains the offline outbox + pulls. First,
                         // with notes still locked, re-check the earlier identities
                         // (at most once per window), so this sync can open what a

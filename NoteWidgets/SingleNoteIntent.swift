@@ -30,6 +30,9 @@ import WidgetKit
 struct SingleNoteIntent: WidgetConfigurationIntent {
     static let title: LocalizedStringResource = "Pick a note"
     static let description = IntentDescription("Choose which note this widget displays.")
+    /// The app links this type too (WidgetSnapshotPublisher reads which note
+    /// each widget shows); it is no action of its own in Shortcuts.
+    static var isDiscoverable: Bool { false }
 
     @Parameter(title: "Note")
     var selectedNote: NoteEntity?

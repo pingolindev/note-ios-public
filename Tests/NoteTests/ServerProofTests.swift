@@ -72,4 +72,18 @@ final class ServerProofTests: XCTestCase {
         XCTAssertEqual(AuthManager.AuthError.serverProofRejected.errorDescription, "Couldn't sign in. Please try again.")
         XCTAssertEqual(AuthManager.AuthError.reauthServerProofRejected.errorDescription, "Couldn't check your password just now.")
     }
+
+    /// A reply without a server proof stands only after this device sent a
+    /// login key; a proof that is there must match, key or not.
+    func testAReplyWithoutAProofStandsOnlyAfterALoginKeyWasSent() throws {
+        let p = proof(vectors[0])
+        XCTAssertTrue(AuthManager.step2Authenticated(p, serverProof: nil, sentLoginKey: true))
+        XCTAssertTrue(AuthManager.step2Authenticated(p, serverProof: "", sentLoginKey: true))
+        XCTAssertFalse(AuthManager.step2Authenticated(p, serverProof: nil, sentLoginKey: false))
+        XCTAssertTrue(AuthManager.step2Authenticated(p, serverProof: vectors[0].4, sentLoginKey: true))
+        var bytes = try XCTUnwrap(Data(base64Encoded: vectors[0].4))
+        bytes[0] ^= 0x01
+        XCTAssertFalse(AuthManager.step2Authenticated(p, serverProof: bytes.base64EncodedString(), sentLoginKey: true),
+                       "a proof that is there must match")
+    }
 }

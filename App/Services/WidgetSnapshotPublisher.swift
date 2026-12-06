@@ -26,28 +26,74 @@ import WidgetKit
 /// `sync()` is the single point where the store is fresh.
 ///
 /// The snapshot persists decrypted text to a data-protected, backup-excluded
-/// file in the app-group container (see `SharedAppGroup.writeSnapshot`), so it
-/// honors the notification-detail level: "titles" drops body snippets,
-/// "generic" writes no decrypted content at all.
+/// file in the app-group container (see `SharedAppGroup.writeSnapshot`):
+/// note text only while "Note text in widgets" is on (the default), and none
+/// at all, nor titles, at "Generic" or with App Lock on.
 enum WidgetSnapshotPublisher {
+    /// The notes the widget data holds, in the order the widgets show them:
+    /// the first 8 (the Recent Notes widget, and what the Single Note
+    /// widget's picker offers), then any further note a Single Note widget
+    /// shows. Without those, a note picked for a widget would drop out of the
+    /// data once 8 others came before it, and the widget would say it was gone.
+    static func plan(activeIds: [String], shownByWidgets: Set<String>) -> [String] {
+        Array(activeIds.prefix(8)) + activeIds.dropFirst(8).filter { shownByWidgets.contains($0) }
+    }
+
+    private static let lock = NSLock()
+    /// Moved on by `clear()` at sign-out, so a publish begun before it, still
+    /// waiting for the widget list, writes nothing afterwards.
+    private static var generation = 0
 
     static func publish() {
-        let detail = AppConfiguration.shared.notificationDetail
+        let begun = lock.withLock { generation }
+        Task.detached(priority: .utility) {
+            // The completion form: `currentConfigurations()` is iOS 18 only.
+            let widgets: [WidgetInfo] = await withCheckedContinuation { done in
+                WidgetCenter.shared.getCurrentConfigurations { result in
+                    done.resume(returning: (try? result.get()) ?? [])
+                }
+            }
+            let shown = Set(widgets.compactMap {
+                $0.widgetConfigurationIntent(of: SingleNoteIntent.self)?.selectedNote?.id
+            })
+            lock.withLock {
+                guard generation == begun else { return }
+                write(shownByWidgets: shown)
+            }
+        }
+    }
+
+    /// Sign-out: an empty snapshot, and no publish already under way writes
+    /// the account's notes back.
+    static func clear() {
+        lock.withLock {
+            generation += 1
+            SharedAppGroup.writeSnapshot([])
+        }
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    private static func write(shownByWidgets: Set<String>) {
+        let config = AppConfiguration.shared
+        // App Lock keeps every widget to "Note", as Android's widgets do.
+        let detail: NotificationDetailLevel = config.appLockEnabled ? .generic : config.notificationDetail
+        let withText = config.widgetNoteText && detail != .generic
         // activeNotesRequest already filters to live, unarchived notes and
         // orders pinned → drag order → recency, the order the widget
         // shows.
-        let entries = NoteStore.shared.fetchActiveNotes()
-            .prefix(8)
-            .map { record in
-                NoteSnapshotEntry(
-                    id: record.id,
-                    title: detail == .generic ? "Note" : (record.title ?? "Untitled"),
-                    updatedAt: record.updatedAt,
-                    isPinned: record.isPinned,
-                    bodySnippet: detail == .full ? bodySnippet(of: record) : nil
-                )
-            }
-        SharedAppGroup.writeSnapshot(Array(entries))
+        let active = NoteStore.shared.fetchActiveNotes()
+        let byId = Dictionary(active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let entries = plan(activeIds: active.map(\.id), shownByWidgets: shownByWidgets).compactMap { id -> NoteSnapshotEntry? in
+            guard let record = byId[id] else { return nil }
+            return NoteSnapshotEntry(
+                id: record.id,
+                title: detail == .generic ? "Note" : (record.title ?? "Untitled"),
+                updatedAt: record.updatedAt,
+                isPinned: record.isPinned,
+                bodySnippet: withText ? bodySnippet(of: record) : nil
+            )
+        }
+        SharedAppGroup.writeSnapshot(entries)
         WidgetCenter.shared.reloadAllTimelines()
     }
 
@@ -59,6 +105,7 @@ enum WidgetSnapshotPublisher {
         guard let json = record.decryptedContent,
               let note = try? DecodedNote.decode(from: Data(json.utf8))
         else { return nil }
-        return String(note.body.prefix(200))
+        // Read as the cards read it, before the cut (WidgetText).
+        return String(WidgetText.plain(note.body, limit: 200).prefix(200))
     }
 }

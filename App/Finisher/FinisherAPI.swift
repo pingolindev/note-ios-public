@@ -124,8 +124,9 @@ struct FinisherAPI {
                       let sharing = Self.nonEmpty(user["sharing_public_key"]),
                       let signing = Self.nonEmpty(user["signing_public_key"])
                 else { continue }
-                out[email.lowercased()] = InvitationFinisher.DirectoryKeys(userId: id, sharingPub: sharing,
-                                                                           signingPub: signing)
+                out[email.lowercased()] = InvitationFinisher.DirectoryKeys(
+                    userId: id, sharingPub: sharing, signingPub: signing,
+                    kemPub: Self.nonEmpty(user["kem_public_key"]), kemSignature: Self.nonEmpty(user["kem_key_signature"]))
             }
             start += Self.lookupBatch
         }

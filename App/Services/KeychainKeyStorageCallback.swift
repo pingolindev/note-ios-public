@@ -42,6 +42,8 @@ final class KeychainKeyStorageCallback: KeyStorageCallback {
     private static let circleKeysJsonAccount = "circle_keys_json"
     private static let pinnedKeysJsonAccount = "pinned_keys_json"
     private static let signingPrivateKeyAccount = "signing_private_key_b64"
+    /// The account's post-quantum root.
+    private static let pqRootAccount = "pq_root_b64"
 
     typealias CopyMatching = @Sendable (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
     private let copyMatching: CopyMatching
@@ -64,6 +66,11 @@ final class KeychainKeyStorageCallback: KeyStorageCallback {
         } else {
             try deleteEntry(account: Self.signingPrivateKeyAccount)
         }
+        if let root = data.pqRootB64 {
+            try writeString(root, account: Self.pqRootAccount)
+        } else {
+            try deleteEntry(account: Self.pqRootAccount)
+        }
     }
 
     func loadKeys() throws -> StoredKeyData? {
@@ -71,7 +78,8 @@ final class KeychainKeyStorageCallback: KeyStorageCallback {
             privateKey: try readString(account: Self.privateKeyAccount),
             circleKeysJson: try readString(account: Self.circleKeysJsonAccount),
             pinnedKeysJson: try readString(account: Self.pinnedKeysJsonAccount),
-            signingPrivateKeyB64: try readString(account: Self.signingPrivateKeyAccount)
+            signingPrivateKeyB64: try readString(account: Self.signingPrivateKeyAccount),
+            pqRootB64: try readString(account: Self.pqRootAccount)
         )
     }
 
@@ -85,8 +93,10 @@ final class KeychainKeyStorageCallback: KeyStorageCallback {
         privateKey: String?,
         circleKeysJson: String?,
         pinnedKeysJson: String?,
-        signingPrivateKeyB64: String?
+        signingPrivateKeyB64: String?,
+        pqRootB64: String? = nil
     ) -> StoredKeyData? {
+        // A root alone is no key store: only the four entries count.
         if privateKey == nil, circleKeysJson == nil, pinnedKeysJson == nil, signingPrivateKeyB64 == nil {
             return nil
         }
@@ -94,7 +104,8 @@ final class KeychainKeyStorageCallback: KeyStorageCallback {
             privateKey: privateKey ?? "",
             circleKeysJson: circleKeysJson ?? "",
             pinnedKeysJson: pinnedKeysJson,
-            signingPrivateKeyB64: signingPrivateKeyB64
+            signingPrivateKeyB64: signingPrivateKeyB64,
+            pqRootB64: pqRootB64
         )
     }
 
@@ -103,6 +114,7 @@ final class KeychainKeyStorageCallback: KeyStorageCallback {
         try deleteEntry(account: Self.circleKeysJsonAccount)
         try deleteEntry(account: Self.pinnedKeysJsonAccount)
         try deleteEntry(account: Self.signingPrivateKeyAccount)
+        try deleteEntry(account: Self.pqRootAccount)
     }
 
     // MARK: - Keychain primitives

@@ -60,6 +60,10 @@
     </array>
     <key>NSFaceIDUsageDescription</key>
     <string>Use Face ID to unlock Note and keep your notes secure.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Record voice notes in your notes.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Scan documents and take photos for your notes.</string>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>
         <string>com.pingolin.note.refresh</string>

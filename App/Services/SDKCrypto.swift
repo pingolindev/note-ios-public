@@ -49,6 +49,30 @@ enum SDKCrypto {
 
     /// Loads the stored keys. A load that fails is not handled here: what it
     /// found is `keyStoreStatus()`, which `KeyStoreRecovery` acts on.
+    /// Derives the account's post-quantum root from the master key the Keychain
+    /// kept, when the SDK holds none yet (a sign-in from before the root existed).
+    /// The SDK stores it with the keys.
+    static func ensurePqRoot() {
+        if !cryptoManager.hasPqRoot(), let masterKey = KeychainService.shared.getString(for: .masterKey) {
+            try? cryptoManager.importPqRootFromMasterKey(masterKeyBase64: masterKey)
+        }
+        keepVaultKeyV2()
+    }
+
+    /// Note vault key v2 (post-quantum), kept in the Keychain beside the vault key for
+    /// the native readers (`VaultV2`, the finisher in the app and in the notification
+    /// extension). Removed when the SDK holds no root, and with the other keys at
+    /// sign-out and at an account switch.
+    static func keepVaultKeyV2() {
+        guard let v2 = cryptoManager.noteVaultKeyV2Base64() else {
+            KeychainService.shared.delete(key: .vaultKeyV2)
+            return
+        }
+        if KeychainService.shared.getString(for: .vaultKeyV2) != v2 {
+            try? KeychainService.shared.save(v2, for: .vaultKeyV2)
+        }
+    }
+
     static func load(_ manager: PingolinNoteSDK.CryptoManager) {
         do {
             _ = try manager.loadPersistedKeys()

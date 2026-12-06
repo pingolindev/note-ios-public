@@ -80,7 +80,13 @@ enum InAppFinisher {
             InvitationFinisher.Session(account: me, apiBase: config.apiBaseURL, token: token, material: material,
                                        userAgent: config.userAgent,
                                        // A sign-out or another account's sign-in meanwhile stops the pass.
-                                       stillSignedIn: { CanonicalId.of(KeychainService.shared.getString(for: .userId)) == me }),
+                                       stillSignedIn: { CanonicalId.of(KeychainService.shared.getString(for: .userId)) == me },
+                                       // Seals' ML-DSA halves, by the root this app's SDK holds.
+                                       sealHalf: { seal, sender, recipient, item, generation, kem in
+                                           SDKCrypto.cryptoManager.noteShareSealMldsaHalf(
+                                               sealBase64: seal, senderUserId: sender, recipientUserId: recipient,
+                                               itemId: item, generation: generation, recipientKemPubkeyHex: kem)
+                                       }),
             stores: InvitationFinisher.Stores(
                 keptPins: { KeptPinsMirror.read($0, in: files) },
                 seals: SealStore(files: files, lock: AppGroupLock.seals()),

@@ -111,6 +111,18 @@ enum InvitationFinisher {
         let userId: String
         let sharingPub: String
         let signingPub: String
+        /// The account's listed X-Wing key and its statement signature (post-quantum), if any.
+        var kemPub: String? = nil
+        var kemSignature: String? = nil
+    }
+
+    /// Post-quantum writers: whether shares finished against `apiBase` carry a seal beside the
+    /// classical box. On for the development servers, until writers are turned on for production.
+    /// Read from the API host because this file is also built into the notification extension,
+    /// which has no app configuration.
+    static func pqSealWritersEnabled(apiBase: String) -> Bool {
+        guard let host = URL(string: apiBase)?.host?.lowercased() else { return false }
+        return host == "pingolindev.com" || host.hasSuffix(".pingolindev.com")
     }
 
     /// What finishing one share came to. The page's five, and the two answers
@@ -277,6 +289,9 @@ enum InvitationFinisher {
         /// Two records with different keys were found for this contact: it
         /// matches no key until the owner approves one.
         let conflict: Bool
+        /// The account's key statements: the X-Wing key the contact's pair-signed statement
+        /// named, as the page pinned it beside their ML-DSA key. Once pinned, a seal goes only to it.
+        var kemPubkeyHex: String? = nil
     }
 
     /// The keys a conflict holds (the page's CONFLICT_KEY_HEX).
@@ -298,13 +313,26 @@ enum InvitationFinisher {
                   let sharing = record["sharingPubkeyHex"] as? String,
                   let signing = record["signingPubkeyHex"] as? String
             else { return nil }
+            // As the page keeps it: an X-Wing key only beside a well-formed ML-DSA key.
+            let mldsa = (record["mldsaPubkeyHex"] as? String).flatMap { isHex($0, length: 3904) ? $0 : nil }
+            let kem = mldsa == nil ? nil : (record["kemPubkeyHex"] as? String).flatMap { isHex($0, length: 2432) ? $0.lowercased() : nil }
             let pin = KeptPin(sharingPubkeyHex: sharing.lowercased(), signingPubkeyHex: signing.lowercased(),
-                              conflict: isConflict(record["conflict"]))
+                              conflict: isConflict(record["conflict"]), kemPubkeyHex: kem)
             if let held = pins[id] {
                 let same = !held.conflict && !pin.conflict
                     && held.sharingPubkeyHex == pin.sharingPubkeyHex && held.signingPubkeyHex == pin.signingPubkeyHex
-                pins[id] = same ? held : KeptPin(sharingPubkeyHex: conflictKeyHex, signingPubkeyHex: conflictKeyHex,
-                                                 conflict: true)
+                if same {
+                    // Two spellings: one X-Wing key from the two, none when they disagree.
+                    var merged = held
+                    if let a = held.kemPubkeyHex, let b = pin.kemPubkeyHex, a != b {
+                        merged.kemPubkeyHex = nil
+                    } else {
+                        merged.kemPubkeyHex = held.kemPubkeyHex ?? pin.kemPubkeyHex
+                    }
+                    pins[id] = merged
+                } else {
+                    pins[id] = KeptPin(sharingPubkeyHex: conflictKeyHex, signingPubkeyHex: conflictKeyHex, conflict: true)
+                }
             } else {
                 pins[id] = pin
             }
@@ -392,6 +420,9 @@ enum InvitationFinisher {
         let signingSeed: Data?
         /// The account's vault key.
         let vaultKey: Data
+        /// Its v2 (post-quantum), kept beside it in the Keychain when the app holds the account's
+        /// root: tried right after the vault key.
+        var vaultKeyV2: Data? = nil
         /// Vault keys of identities recovered from before a password reset,
         /// newest first: asked for only when the current one opens nothing.
         var previousVaultKeys: () async -> [Data] = { [] }
@@ -410,7 +441,9 @@ enum InvitationFinisher {
         else { return nil }
         var seed: Data?
         if case .found(let seedB64) = keychain(.signingPrivateKey) { seed = Data(base64Encoded: seedB64) }
-        return Material(me: me, sharerPublicKeyHex: sharer, signingSeed: seed, vaultKey: vault,
+        var v2: Data?
+        if case .found(let v2B64) = keychain(.vaultKeyV2), let key = Data(base64Encoded: v2B64), key.count == 32 { v2 = key }
+        return Material(me: me, sharerPublicKeyHex: sharer, signingSeed: seed, vaultKey: vault, vaultKeyV2: v2,
                         previousVaultKeys: previousVaultKeys)
     }
 
@@ -432,6 +465,11 @@ enum InvitationFinisher {
            key.count == 32 {
             return key
         }
+        // Vault key v2 (post-quantum): the key in use too, before any recovered one.
+        if let v2 = material.vaultKeyV2,
+           let key = unwrapWithVault(wrappedKeyB64: wrapped, nonceB64: nonce, vaultKey: v2), key.count == 32 {
+            return key
+        }
         for previous in await material.previousVaultKeys() {
             if let key = unwrapWithVault(wrappedKeyB64: wrapped, nonceB64: nonce, vaultKey: previous), key.count == 32 {
                 return key
@@ -442,8 +480,9 @@ enum InvitationFinisher {
 
     /// The request body of a finish (`POST /api/v1/items/{id}/share`).
     static func finishBody(row: UnfinishedShare, wrappedKey: String, signature: String,
-                           sharerPublicKeyHex: String, generation: Int64) -> [String: Any] {
-        [
+                           sharerPublicKeyHex: String, generation: Int64,
+                           pqSeal: NoteShareSeal? = nil, pqHalf: String? = nil) -> [String: Any] {
+        var body: [String: Any] = [
             // Exactly as the server listed it: it finds the row by it.
             "email": row.recipientEmail,
             "permission": row.permission == "edit" ? "edit" : "view",
@@ -455,6 +494,16 @@ enum InvitationFinisher {
             "finish": true,
             "content_key_generation": NSNumber(value: generation),
         ]
+        // Post-quantum: the same key sealed to the recipient's X-Wing key, beside the box, with
+        // its signature's ML-DSA half. A seal goes only with its half: a process that can't make
+        // one (the notification extension holds no root) sends the box alone, which a later
+        // re-key seals.
+        if let pqSeal, let pqHalf {
+            body["pq_wrapped_key"] = pqSeal.pqWrappedKeyB64
+            body["pq_wrap_signature"] = pqSeal.pqWrapSignatureHex
+            body["pq_wrap_signature_mldsa"] = pqHalf
+        }
+        return body
     }
 
     /// The server's answer to a finish.
@@ -474,7 +523,7 @@ enum InvitationFinisher {
     /// and the generation from the server first.
     static func finish(_ row: UnfinishedShare, keys: DirectoryKeys, material: Material, pins: [String: KeptPin],
                        seals: SealBook, account: String, api: FinisherAPI, now: () -> Int64,
-                       stillSignedIn: () -> Bool = { true }) async -> Outcome {
+                       stillSignedIn: () -> Bool = { true }, sealHalf: SealHalf? = nil) async -> Outcome {
         guard let itemId = CanonicalId.of(row.itemId) else { return .notHere }
         let verdict = trust(userId: keys.userId, sharing: keys.sharingPub, signing: keys.signingPub,
                             pins: pins, seals: { seals.read(account) })
@@ -516,11 +565,29 @@ enum InvitationFinisher {
         guard let signature = try? signNoteShareWrap(secretSeed: seed, params: params),
               isHex(signature, length: 128)
         else { return .cannotSign }
+        // Post-quantum: the same key sealed to the recipient's X-Wing key, beside the box,
+        // when writers are on and their statement verifies under the keys trusted above.
+        var pqSeal: NoteShareSeal?
+        // The account's key statements: only to the X-Wing key their pair-signed statement
+        // named, once the page pinned one.
+        if pqSealWritersEnabled(apiBase: api.base), let kem = keys.kemPub, let statement = keys.kemSignature,
+           pins[recipient]?.kemPubkeyHex.map({ $0 == kem.lowercased() }) ?? true {
+            pqSeal = sealNoteShareContentKey(
+                contentKey: key, itemId: itemId, generation: UInt32(generation), senderUserId: material.me,
+                recipientUserId: recipient, recipientSharingPubkeyHex: keys.sharingPub.lowercased(),
+                recipientSigningPubkeyHex: keys.signingPub.lowercased(), recipientKemPubkeyHex: kem,
+                kemStatementSignatureHex: statement, secretSeed: seed)
+        }
+        // The seal signature's ML-DSA half, by this account's root, when this process holds it.
+        var pqHalf: String?
+        if let pqSeal, let kem = keys.kemPub, let sealHalf {
+            pqHalf = sealHalf(pqSeal.pqWrappedKeyB64, material.me, recipient, itemId, UInt32(generation), kem)
+        }
         // Nor sent for one.
         guard stillSignedIn() else { return .accountChanged }
         let answer = await api.finish(itemId: itemId, body: finishBody(
             row: row, wrappedKey: sealed, signature: signature.lowercased(),
-            sharerPublicKeyHex: material.sharerPublicKeyHex, generation: generation))
+            sharerPublicKeyHex: material.sharerPublicKeyHex, generation: generation, pqSeal: pqSeal, pqHalf: pqHalf))
         return outcome(status: answer?.status, errorCode: answer?.errorCode)
     }
 
@@ -538,7 +605,16 @@ enum InvitationFinisher {
         /// seal is recorded, before each finish is sent, between shares, and
         /// before the tried-at is saved. No: nothing more is recorded or sent.
         var stillSignedIn: () -> Bool = { true }
+        /// Post-quantum signatures: the ML-DSA half of a seal's signature (seal base64, sender,
+        /// recipient, item, generation, the recipient's X-Wing key hex), by this account's root.
+        /// The app passes the SDK's; a process without the root passes none, and then no seal goes
+        /// (finishBody: a seal only with its half).
+        var sealHalf: SealHalf? = nil
     }
+
+    /// Makes the ML-DSA half of a share seal's signature ([Session.sealHalf]).
+    typealias SealHalf = (_ seal: String, _ sender: String, _ recipient: String, _ item: String,
+                          _ generation: UInt32, _ recipientKem: String) -> String?
 
     /// The stores a pass reads and writes, all this account's.
     struct Stores {
@@ -586,7 +662,8 @@ enum InvitationFinisher {
             lookup: { await api.lookup($0) },
             finish: { row, keys in
                 await finish(row, keys: keys, material: session.material, pins: pins, seals: stores.seals,
-                             account: session.account, api: api, now: nowMs, stillSignedIn: session.stillSignedIn)
+                             account: session.account, api: api, now: nowMs, stillSignedIn: session.stillSignedIn,
+                             sealHalf: session.sealHalf)
             },
             now: nowMs,
             mayStart: { api.remaining > startMargin },

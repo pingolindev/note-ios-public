@@ -37,7 +37,8 @@ enum NoteCrypto {
             throw CryptoError.invalidVaultKey
         }
         do {
-            let result = try encryptNoteWithContentKey(plaintext: plaintext, contentKey: vaultKey)
+            // Sealed straight under the vault key: under v2 once the account reads it.
+            let result = try encryptNoteWithContentKey(plaintext: plaintext, contentKey: VaultV2.forWrite(vaultKey))
             return (result.ciphertextB64, result.nonceB64)
         } catch {
             throw CryptoError.encryptFailed
@@ -73,6 +74,11 @@ enum NoteCrypto {
                 nonceB64: wrappedNonceB64,
                 vaultKey: vaultKey
             )
+            // Vault key v2 (post-quantum, VaultV2): what a newer client of this account
+            // wrapped. The key in use too, so before any recovered one.
+            if resolved == nil, let v2 = VaultV2.forCurrent(vaultKey) {
+                resolved = unwrapWithVault(wrappedKeyB64: wrappedB64, nonceB64: wrappedNonceB64, vaultKey: v2)
+            }
             if resolved == nil {
                 for previousB64 in PreviousIdentityLoader.shared.vaultKeys() {
                     guard let previousVault = decodeBase64Data(previousB64) else { continue }
@@ -92,13 +98,22 @@ enum NoteCrypto {
             contentKey = vaultKey
         }
 
-        guard let plaintext = decryptNoteWithContentKeyV2(
+        if let plaintext = decryptNoteWithContentKeyV2(
             nonceB64: item.contentNonce,
             ciphertextB64: item.encryptedContent,
             contentKey: contentKey,
             itemId: item.id
-        ) else { throw CryptoError.decryptFailed }
-        return Data(plaintext.utf8)
+        ) {
+            return Data(plaintext.utf8)
+        }
+        // An item sealed with the vault key itself: under v2 when a newer client of this
+        // account sealed it (VaultV2).
+        if item.wrappedContentKey == nil, let v2 = VaultV2.forCurrent(vaultKey),
+           let plaintext = decryptNoteWithContentKeyV2(
+               nonceB64: item.contentNonce, ciphertextB64: item.encryptedContent, contentKey: v2, itemId: item.id) {
+            return Data(plaintext.utf8)
+        }
+        throw CryptoError.decryptFailed
     }
 
     /// Encrypt a plaintext via the per-item-content-key path.
@@ -116,7 +131,7 @@ enum NoteCrypto {
         let wrapped: PingolinNoteSDK.WrappedKey
         do {
             cipher = try encryptNoteWithContentKey(plaintext: plaintext, contentKey: contentKey)
-            wrapped = try wrapWithVault(contentKey: contentKey, vaultKey: vaultKey)
+            wrapped = try wrapWithVault(contentKey: contentKey, vaultKey: VaultV2.forWrite(vaultKey))
         } catch {
             throw CryptoError.encryptFailed
         }
@@ -144,7 +159,7 @@ enum NoteCrypto {
         let wrapped: PingolinNoteSDK.WrappedKey
         do {
             cipher = try encryptNoteWithContentKeyV2(plaintext: plaintext, contentKey: contentKey, itemId: itemId)
-            wrapped = try wrapWithVault(contentKey: contentKey, vaultKey: vaultKey)
+            wrapped = try wrapWithVault(contentKey: contentKey, vaultKey: VaultV2.forWrite(vaultKey))
         } catch {
             throw CryptoError.encryptFailed
         }
@@ -204,11 +219,14 @@ extension NoteCrypto {
         }
         if let wrappedB64 = item.wrappedContentKey,
            let wrappedNonceB64 = item.wrappedContentKeyNonce {
+            // The current vault key, then its v2 (VaultV2).
             guard let opened = unwrapWithVault(
                 wrappedKeyB64: wrappedB64,
                 nonceB64: wrappedNonceB64,
                 vaultKey: vaultKey
-            ) else { throw CryptoError.unwrapContentKeyFailed }
+            ) ?? VaultV2.forCurrent(vaultKey).flatMap({
+                unwrapWithVault(wrappedKeyB64: wrappedB64, nonceB64: wrappedNonceB64, vaultKey: $0)
+            }) else { throw CryptoError.unwrapContentKeyFailed }
             return Array(opened)
         }
         return Array(vaultKey)
@@ -232,6 +250,7 @@ extension NoteCrypto {
     static func unwrapRetiredContentKeyBase64(wrap: String, nonce: String, vaultKeyBase64: String) -> String? {
         guard let vaultKey = decodeBase64Data(vaultKeyBase64),
               let opened = unwrapWithVault(wrappedKeyB64: wrap, nonceB64: nonce, vaultKey: vaultKey)
+                ?? VaultV2.forCurrent(vaultKey).flatMap({ unwrapWithVault(wrappedKeyB64: wrap, nonceB64: nonce, vaultKey: $0) })
         else { return nil }
         return try? encodeKeyBase64(Array(opened))
     }

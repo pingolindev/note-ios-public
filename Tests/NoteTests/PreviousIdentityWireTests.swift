@@ -82,4 +82,77 @@ final class PreviousIdentityWireTests: XCTestCase {
         XCTAssertEqual(imported, [["bjI=", "bjM="]])
         XCTAssertTrue(loader.isLoaded)
     }
+
+    // ---- an earlier identity's root (post-quantum) ----
+
+    /// One identity with its private key's seal and, when `root`, its root's.
+    private func answer(root: Bool) -> Data {
+        let rootJSON = root ? #","app_sealed_pq_root":{"nonce":"cm4=","ciphertext":"cmM="}"# : ""
+        return Data(("""
+        {"success":true,"data":{"identities":[
+          {"key_version":4,"adopted_at":"2026-12-04T10:00:00+00:00",
+           "sharing_public_key":"c2hhcmluZzQ=","signing_public_key":"c2lnbmluZzQ=",
+           "encrypted_sharing_private_key":{"nonce":"bnM0","ciphertext":"Y3M0"},
+           "encrypted_signing_private_key":{"nonce":"bmc0","ciphertext":"Y2c0"},
+           "app_sealed_private_key":{"nonce":"bjQ=","ciphertext":"YzQ="}
+        """ + rootJSON + "}]}}").utf8)
+    }
+
+    func testTheRootDecodes() throws {
+        let rows = try decode(answer(root: true))
+        XCTAssertEqual(rows[0].appSealedPqRoot?.nonce, "cm4=")
+        XCTAssertEqual(rows[0].appSealedPqRoot?.ciphertext, "cmM=")
+        XCTAssertNil(try decode(answer(root: false))[0].appSealedPqRoot)
+    }
+
+    func testTheLoaderImportsEachRootBesideItsPrivateKey() async {
+        var keys: [[String]] = []
+        var roots: [[String]] = []
+        let importer = PreviousIdentityLoader.Importer(
+            importSealed: { keys.append($0.map(\.nonce)); return $0.count },
+            vaultKeys: { ["v1", "v2"] },
+            importRoots: { roots.append($0.map(\.nonce)); return $0.count }
+        )
+        let body = answer(root: true)
+        let loader = PreviousIdentityLoader(fetch: { try self.decode(body) }, importer: importer)
+        let imported = await loader.ensureLoaded()
+        XCTAssertEqual(keys, [["bjQ="]])
+        XCTAssertEqual(roots, [["cm4="]])
+        XCTAssertEqual(imported, 2)
+        XCTAssertEqual(loader.vaultKeys(), ["v1", "v2"])
+    }
+
+    /// Without this account's root the roots open nothing; the private keys and the load stand.
+    func testAFailedRootImportLeavesThePrivateKeysAndTheLoad() async {
+        struct NoRoot: Error {}
+        var keys = 0
+        let importer = PreviousIdentityLoader.Importer(
+            importSealed: { keys += $0.count; return $0.count },
+            vaultKeys: { ["v1"] },
+            importRoots: { _ in throw NoRoot() }
+        )
+        let body = answer(root: true)
+        let loader = PreviousIdentityLoader(fetch: { try self.decode(body) }, importer: importer)
+        let imported = await loader.ensureLoaded()
+        XCTAssertEqual(imported, 1)
+        XCTAssertEqual(keys, 1)
+        XCTAssertTrue(loader.isLoaded)
+    }
+
+    /// A re-check passes the union: an answer without the root takes nothing away.
+    func testARecheckKeepsTheRootsHeld() async {
+        var roots: [[String]] = []
+        let importer = PreviousIdentityLoader.Importer(
+            importSealed: { $0.count },
+            vaultKeys: { [] },
+            importRoots: { roots.append($0.map(\.nonce)); return $0.count }
+        )
+        var withRoot = true
+        let loader = PreviousIdentityLoader(fetch: { try self.decode(self.answer(root: withRoot)) }, importer: importer)
+        await loader.ensureLoaded()
+        withRoot = false
+        _ = await loader.recheck()
+        XCTAssertEqual(roots, [["cm4="], ["cm4="]])
+    }
 }
+

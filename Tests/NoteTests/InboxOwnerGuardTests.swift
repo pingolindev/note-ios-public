@@ -59,6 +59,9 @@ final class InboxOwnerGuardTests: XCTestCase {
     private var verdict: (verified: Bool, effectiveGeneration: UInt32)? = (true, 1)
     private var verifyCalls = 0
     private var verifyIds: [[String]] = []
+    /// Seals alone: what the seal opens to, and what it was opened under.
+    private var sealOpensTo: [UInt8]? = Array(repeating: 7, count: 32)
+    private var sealAsked: [[String]] = []
     private var pinReads = 0
 
     override func setUpWithError() throws {
@@ -92,8 +95,55 @@ final class InboxOwnerGuardTests: XCTestCase {
                 return verdict
             },
             row: { [unowned self] in rows[$0] },
-            opensUnderOurVault: { [unowned self] row in row.wrappedContentKey.map { vaultOpens.contains($0) } ?? false }
+            opensUnderOurVault: { [unowned self] row in row.wrappedContentKey.map { vaultOpens.contains($0) } ?? false },
+            openSeal: { [unowned self] seal, signature, signer, sender, recipient, item, _, _, _ in
+                sealAsked.append([seal, signature, signer, sender, recipient, item])
+                return sealOpensTo
+            }
         )
+    }
+
+    /// A share whose key is only the X-Wing seal (seals alone).
+    private func sealedAlone(generation: Int64 = 1) -> InboxShareResponse {
+        var s = InboxShareResponse(
+            shareId: UUID().uuidString, itemId: item, ownerId: alice, permission: "edit",
+            wrappedKey: nil, sharerPublicKey: nil, ownerEmail: "alice@x.y", wrapSignature: nil,
+            encryptedContent: "enc", contentNonce: "nonce",
+            updatedAt: Date(timeIntervalSince1970: 2000), createdAt: Date(timeIntervalSince1970: 1000),
+            contentKeyGeneration: generation, itemType: nil
+        )
+        s.pqWrappedKey = "c2VhbA=="
+        s.pqWrapSignature = String(repeating: "EE", count: 64)
+        return s
+    }
+
+    // MARK: - seals alone
+
+    func testAShareSealedAloneFromAPinnedOwnerOpensUnderThePinAndRaisesTheFloor() throws {
+        try pins.pin(ownerId: alice, signingPubHex: signA, sharingPubHex: shareA)
+        let v = try decide([sealedAlone(generation: 4)])
+        XCTAssertEqual(v.admitted.count, 1)
+        XCTAssertEqual(v.admitted.first?.sealKey, Array(repeating: 7, count: 32))
+        XCTAssertEqual(sealAsked, [["c2VhbA==", String(repeating: "ee", count: 64), signA, alice, me, item]])
+        XCTAssertEqual(verifyCalls, 0, "no box to verify")
+        XCTAssertEqual(try floors.floor(item), 4)
+        XCTAssertEqual(try floors.owner(item), alice)
+    }
+
+    func testAShareSealedAloneThatDoesNotOpenOrIsBelowTheFloorIsRefusedLikeAForgedBox() throws {
+        try pins.pin(ownerId: alice, signingPubHex: signA, sharingPubHex: shareA)
+        sealOpensTo = nil
+        XCTAssertEqual(try decide([sealedAlone()]).blocked.map(\.reason), [forged])
+        sealOpensTo = Array(repeating: 7, count: 32)
+        try floors.accept(item, owner: alice, generation: 5)
+        XCTAssertEqual(try decide([sealedAlone(generation: 4)]).blocked.map(\.reason), [forged])
+    }
+
+    func testAFirstContactSealedAloneOpensUnderTheDirectorysKeyForThatOwner() throws {
+        let v = try decide([sealedAlone()])
+        XCTAssertEqual(v.admitted.first?.firstContact, true)
+        XCTAssertEqual(v.admitted.first?.sealKey, Array(repeating: 7, count: 32))
+        XCTAssertEqual(sealAsked.first?[2], aliceDir.signingPub)
     }
 
     private let aliceDir = SharesInboxStore.DirectoryKeys(userId: "2a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", signingPub: String(repeating: "a", count: 64), sharingPub: String(repeating: "b", count: 64))
@@ -151,6 +201,108 @@ final class InboxOwnerGuardTests: XCTestCase {
         verdict = (true, 2)
         let v = try decide([share(owner: alice.uppercased(), itemId: item.uppercased(), signature: sig)])
         XCTAssertEqual(v.admitted.map { [$0.share.ownerId, $0.share.itemId] }, [[alice, item]])
+    }
+
+    // MARK: - Post-quantum seals
+
+    func testAVerifiedShareKeepsItsSealAndPinnedSignerAndOnlyItsSealIsChecked() throws {
+        try pins.pin(ownerId: alice, signingPubHex: signA, sharingPubHex: shareA)
+        var sealed = share(owner: alice.uppercased(), signature: sig)
+        sealed.pqWrappedKey = "c2VhbA=="
+        sealed.pqWrapSignature = String(repeating: "EE", count: 64)
+        let verified = try XCTUnwrap(decide([sealed]).admitted.first)
+        XCTAssertEqual(verified.signerHex, signA)
+        XCTAssertEqual(verified.share.pqWrappedKey, "c2VhbA==", "the canonical copy keeps the seal")
+
+        let key = [UInt8](repeating: 3, count: 32)
+        let cases = [
+            verified,
+            // A first contact: no pin to check it under.
+            SharesInboxStore.Admitted(share: sealed, firstContact: true, dirKeys: nil),
+            // A verified share without a seal.
+            SharesInboxStore.Admitted(share: share(signature: sig), firstContact: false, dirKeys: nil, signerHex: signA),
+        ]
+        for answer in ["same", "aside", "another"] {
+            var asked: [WebKeyBridge.ShareSealCheck] = []
+            let refused = SharesInboxStore.sealRefused(cases, keys: [item: key], me: me) { asked.append($0); return answer }
+            XCTAssertEqual(asked, [WebKeyBridge.ShareSealCheck(
+                contentKey: Data(key), seal: "c2VhbA==", signature: String(repeating: "ee", count: 64),
+                signer: signA.lowercased(), sender: alice, recipient: me, itemId: item, generation: 1)], answer)
+            XCTAssertEqual(refused, answer == "another" ? [verified.share.shareId] : [], answer)
+        }
+        // A share whose box did not open has nothing to compare.
+        XCTAssertEqual(SharesInboxStore.sealRefused([verified], keys: [:], me: me) { _ in "another" }, [])
+    }
+
+    func testTheSealFieldsDecodeAndAreAbsentFromAnOlderServer() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let base = """
+        "share_id": "s", "item_id": "\(item)", "owner_id": "\(alice)", "permission": "edit", "encrypted_content": "e",
+        "content_nonce": "n", "updated_at": 2, "created_at": 1
+        """
+        let sealed = try decoder.decode(InboxShareResponse.self, from: Data("""
+        {\(base), "pq_wrapped_key": "c2VhbA==", "pq_wrap_signature": "ab"}
+        """.utf8))
+        XCTAssertEqual(sealed.pqWrappedKey, "c2VhbA==")
+        XCTAssertEqual(sealed.pqWrapSignature, "ab")
+        let older = try decoder.decode(InboxShareResponse.self, from: Data("{\(base)}".utf8))
+        XCTAssertNil(older.pqWrappedKey)
+        XCTAssertNil(older.pqWrapSignature)
+    }
+
+    /// The seal signature's ML-DSA half decodes beside the seal.
+    func testTheSealsMlDsaHalfDecodes() throws {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .secondsSince1970
+        let paired = try decoder.decode(InboxShareResponse.self, from: Data("""
+        {"share_id": "s", "item_id": "\(item)", "owner_id": "\(alice)", "permission": "edit", "encrypted_content": "e",
+         "content_nonce": "n", "updated_at": 2, "created_at": 1, "pq_wrapped_key": "c2VhbA==", "pq_wrap_signature": "ab",
+         "pq_wrap_signature_mldsa": "cd"}
+        """.utf8))
+        XCTAssertEqual(paired.pqWrapSignatureMldsa, "cd")
+    }
+
+    /// SharePairsAnchorStore: a half checked under the pinned ML-DSA key sets the item's anchor;
+    /// from it on a seal without its half is set aside unchecked and the box stands.
+    func testTheHalfReachesTheCheckAndFromTheAnchorOnASealWithoutOneIsSetAside() throws {
+        final class Anchors: SharePairsAnchor {
+            var from: [String: UInt32] = [:]
+            func halfRequired(_ itemId: String, _ generation: UInt32) -> Bool { from[itemId].map { generation >= $0 } ?? false }
+            func noteVerifiedHalf(_ itemId: String, _ generation: UInt32) {
+                if (from[itemId] ?? .max) > generation { from[itemId] = generation }
+            }
+        }
+        let key = [UInt8](repeating: 3, count: 32)
+        let mldsa = String(repeating: "aa", count: 1952)
+        func admitted(half: String?, pinnedMldsa: String?) -> SharesInboxStore.Admitted {
+            var s = share(owner: alice, signature: sig)
+            s.pqWrappedKey = "c2VhbA=="
+            s.pqWrapSignature = String(repeating: "ee", count: 64)
+            s.pqWrapSignatureMldsa = half
+            return SharesInboxStore.Admitted(share: s, firstContact: false, dirKeys: nil, signerHex: signA, signerMldsaHex: pinnedMldsa)
+        }
+        let anchors = Anchors()
+        var asked: [WebKeyBridge.ShareSealCheck] = []
+        _ = SharesInboxStore.sealRefused([admitted(half: "DD", pinnedMldsa: mldsa)], keys: [item: key], me: me, anchors: anchors) {
+            asked.append($0); return "same"
+        }
+        XCTAssertEqual(asked.first?.mldsaSignature, "dd")
+        XCTAssertEqual(asked.first?.signerMldsa, mldsa)
+        XCTAssertTrue(anchors.halfRequired(item, 1), "a checked half set the anchor")
+
+        asked = []
+        let refused = SharesInboxStore.sealRefused([admitted(half: nil, pinnedMldsa: mldsa)], keys: [item: key], me: me,
+                                                   anchors: anchors) { asked.append($0); return "another" }
+        XCTAssertEqual(asked, [], "set aside unchecked")
+        XCTAssertEqual(refused, [], "the box stands")
+
+        let none = Anchors()
+        _ = SharesInboxStore.sealRefused([admitted(half: "dd", pinnedMldsa: nil)], keys: [item: key], me: me, anchors: none) { _ in "same" }
+        _ = SharesInboxStore.sealRefused([admitted(half: "dd", pinnedMldsa: mldsa)], keys: [item: key], me: me, anchors: none) { _ in "aside" }
+        XCTAssertFalse(none.halfRequired(item, 1), "no pinned key, or a seal that does not stand: no anchor")
     }
 
     // MARK: - Shares of our own rows
@@ -462,7 +614,7 @@ final class InboxOwnerGuardTests: XCTestCase {
         let ownId = try at("guard let me = CanonicalId.of(KeychainService.shared.getString(for: .userId)) else { return }")
         let pinsRead = try at("try SenderKeyPinStore.shared.ensureReadable()")
         let floorsRead = try at("try NoteGenFloorStore.shared.ensureReadable()")
-        let fetch = try at("let inbox = try await APIService.shared.listInbox()")
+        let fetch = try at("let inbox = try await APIService.shared.listInbox(")
         let lookup = try at("let directory = await Self.lookupDirectory(")
         let decide = try at("verdict = try Self.decide(inbox, me: me, directory: directory, trust: .live(vaults: vaults))")
         let unwrap = try at("Self.decryptInbox(admitted,")

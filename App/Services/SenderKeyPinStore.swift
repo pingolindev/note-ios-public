@@ -54,6 +54,28 @@ final class SenderKeyPinStore {
         let sharingPubHex: String?
         /// Unix seconds of the first (TOFU) pin.
         let pinnedAt: Int
+        /// The contact's ML-DSA-65 public key (hex, 1952 bytes), pinned beside the classical keys
+        /// once their account statement verified under the pinned signing key (`pinMldsa`;
+        /// post-quantum signatures). nil until then, and after an approved key change.
+        var mldsaPubHex: String? = nil
+    }
+
+    /// Outcome of a `pinMldsa(...)` call: a first key pinned, the pinned one matched, or another
+    /// refused (the pinned key stays; no legitimate change keeps the classical keys).
+    enum MlDsaPinState: Equatable {
+        case newPinning
+        case matched
+        case changed
+    }
+
+    struct MlDsaNotPinned: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// An ML-DSA key as it is kept: 3904 hex characters, lower case; anything else is none.
+    static func mldsaOf(_ hex: String?) -> String? {
+        guard let hex, hex.count == 3904, hex.allSatisfy(\.isHexDigit) else { return nil }
+        return hex.lowercased()
     }
 
     /// Outcome of a `pin(...)` call. Mirrors note-android's `PinState` and
@@ -196,6 +218,54 @@ final class SenderKeyPinStore {
         }
     }
 
+    /// Pin a contact's ML-DSA key beside their classical keys (post-quantum
+    /// signatures), from the account statement `/users/public-keys` passed
+    /// through with include_mldsa. The rule the SDK, Track and Note web and Note Android follow:
+    /// taken only beside this contact's pin holding the keys served (the signing key, and the
+    /// sharing key when the pin has one; never a conflict), and only when `statementVerifies`
+    /// says yes for the pinned signing key; otherwise it throws and pins nothing. No ML-DSA key
+    /// pinned: `.newPinning`; the one pinned: `.matched`; another: `.changed`, refused.
+    func pinMldsa(
+        ownerId: String, signingPubHex: String, sharingPubHex: String, mldsaPubHex: String,
+        statementVerifies: (_ pinnedSigningHex: String) -> Bool
+    ) throws -> MlDsaPinState {
+        let key = try Self.key(ownerId)
+        return try queue.sync {
+            try ensureLoaded()
+            guard let pin = pins[key] else { throw MlDsaNotPinned(description: "the contact is not pinned") }
+            let rests = pin.signingPubHex != Self.conflictKeyHex
+                && pin.signingPubHex == signingPubHex.lowercased()
+                && (pin.sharingPubHex == nil || pin.sharingPubHex == sharingPubHex.lowercased())
+            guard rests else { throw MlDsaNotPinned(description: "the keys served differ from the pinned ones") }
+            guard let mldsa = Self.mldsaOf(mldsaPubHex) else { throw MlDsaNotPinned(description: "not an ML-DSA-65 key") }
+            guard statementVerifies(pin.signingPubHex) else {
+                throw MlDsaNotPinned(description: "the account statement does not verify for the pinned keys")
+            }
+            switch pin.mldsaPubHex {
+            case nil:
+                var updated = pin
+                updated.mldsaPubHex = mldsa
+                pins[key] = updated
+                persist()
+                return .newPinning
+            case mldsa?:
+                return .matched
+            default:
+                return .changed
+            }
+        }
+    }
+
+    /// The ML-DSA key (hex) pinned for a contact, or nil. Readers verify their ML-DSA signatures under it only.
+    func pinnedMldsa(_ ownerId: String) throws -> String? {
+        let key = try Self.key(ownerId)
+        return try queue.sync {
+            try ensureLoaded()
+            guard let pin = pins[key], pin.signingPubHex != Self.conflictKeyHex else { return nil }
+            return pin.mldsaPubHex
+        }
+    }
+
     /// Overwrite a pin after the user confirmed the counterparty's rotated
     /// keys out-of-band (a safety-number match). The only path that replaces
     /// a stored pin. `pin(...)` never overwrites a change, so without this a
@@ -300,8 +370,12 @@ final class SenderKeyPinStore {
                     && held.signingPubHex.lowercased() == record.signingPubHex.lowercased()
                 let sameSharing = held.sharingPubHex == nil || record.sharingPubHex == nil
                     || held.sharingPubHex?.lowercased() == record.sharingPubHex?.lowercased()
+                // One ML-DSA key from the two, or none when they disagree: it is pinned again
+                // from the contact's statement, which only their signing key signs.
+                let a = mldsaOf(held.mldsaPubHex), b = mldsaOf(record.mldsaPubHex)
+                let mldsa = (a != nil && b != nil && a != b) ? nil : (a ?? b)
                 out[id] = sameSigning && sameSharing
-                    ? PinRecord(signingPubHex: held.signingPubHex, sharingPubHex: held.sharingPubHex ?? record.sharingPubHex, pinnedAt: first)
+                    ? PinRecord(signingPubHex: held.signingPubHex, sharingPubHex: held.sharingPubHex ?? record.sharingPubHex, pinnedAt: first, mldsaPubHex: mldsa)
                     : PinRecord(signingPubHex: conflictKeyHex, sharingPubHex: conflictKeyHex, pinnedAt: first)
             }
         }

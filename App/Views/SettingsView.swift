@@ -104,6 +104,7 @@ struct SettingsView: View {
     @State private var showIntegrityDetails = false
     @State private var pushMode: PushDeliveryMode = AppConfiguration.shared.pushDeliveryMode
     @State private var notificationDetail: NotificationDetailLevel = AppConfiguration.shared.notificationDetail
+    @State private var widgetNoteText: Bool = AppConfiguration.shared.widgetNoteText
     @State private var showingDeleteAccountConfirm = false
     /// Read in `onAppear` like `integrity`, rather than inline: it is a UIKit
     /// snapshot, not something SwiftUI observes. Defaults to `.available` so
@@ -242,12 +243,19 @@ struct SettingsView: View {
                         .accessibilityIdentifier("notification-detail-picker")
                         .onChange(of: notificationDetail) { _, newLevel in
                             AppConfiguration.shared.notificationDetail = newLevel
+                            WidgetSnapshotPublisher.publish()
                         }
                         if notificationDetail != .full {
-                            Text("Limits how much note content appears in reminders, the pinned-note notification and widgets.")
+                            Text("Limits how much note content appears in reminders and notifications. Generic hides it in widgets too.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
+                        Toggle("Note text in widgets", isOn: $widgetNoteText)
+                            .accessibilityIdentifier("widget-note-text-toggle")
+                            .onChange(of: widgetNoteText) { _, on in
+                                AppConfiguration.shared.widgetNoteText = on
+                                WidgetSnapshotPublisher.publish()
+                            }
                     }
                 }
 

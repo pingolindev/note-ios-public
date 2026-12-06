@@ -109,7 +109,16 @@ final class AuthManager: ObservableObject {
     private let api = APIService.shared
     private let keychain = KeychainService.shared
 
-    private init() {}
+    private init() {
+        // Note vault key v2 writes (VaultV2Writes): this account's pq_reads, from /auth/me,
+        // checked against the account this device is signed in to.
+        VaultV2Writes.fetchNoteReads = {
+            guard let stored = KeychainService.shared.getString(for: .userId),
+                  let me = try? await APIService.shared.getMe(),
+                  CanonicalId.same(me.id, stored) else { return nil }
+            return me.pqReads?.note
+        }
+    }
 
     func checkExistingSession() async {
         // First statement on purpose: every exit from this function must clear
@@ -177,6 +186,7 @@ final class AuthManager: ObservableObject {
         // again.
         if storedAccount != .unreadable {
             SenderKeyPinStore.shared.switchUser(storedId)
+            SharePairsAnchorStore.shared.switchUser(storedId)
             NoteGenFloorStore.shared.switchUser(storedId)
         }
         if case .id = storedAccount {
@@ -237,6 +247,14 @@ final class AuthManager: ObservableObject {
                                recoveryEmailVerified: me.recoveryEmailVerified,
                                guardianManaged: me.guardianManaged)
             isAuthenticated = true
+            // What the whole account reads, for this app's own vault writes (VaultV2Writes).
+            VaultV2Writes.learned(me.pqReads?.note)
+            // A device signed in before the post-quantum root existed derives it from
+            // the master key its sign-in kept in the Keychain, then publishes the
+            // account's X-Wing key, once.
+            SDKCrypto.ensurePqRoot()
+            publishKemKeyInBackground(userId: meId, always: false)
+            reportPqReadsInBackground()
         } catch {
             // Only a definitive auth failure (401) wipes the session + keys. A
             // transient failure (offline, 5xx, timeout) must NOT: treating one as
@@ -595,6 +613,7 @@ final class AuthManager: ObservableObject {
         // anti-rollback floors isolated (account B must not inherit account A's).
         // Mirrors note-web loadPinnedKeysFromStorage(userId).
         SenderKeyPinStore.shared.switchUser(id)
+        SharePairsAnchorStore.shared.switchUser(id)
         NoteGenFloorStore.shared.switchUser(id)
         // What an older build kept under another spelling of this id joins
         // it; the Keychain write just above proves the device is unlocked.
@@ -647,6 +666,98 @@ final class AuthManager: ObservableObject {
 
         AuthRateLimiter.shared.clear(email: email)
         isAuthenticated = true
+        if let me = keychain.getString(for: .userId) {
+            publishKemKeyInBackground(userId: me, always: true)
+            reportPqReadsInBackground()
+        }
+    }
+
+    /// Readiness bit 32: every signature this
+    /// client sends carries its ML-DSA half.
+    nonisolated static let writesPairs = 32
+
+    /// The readiness this session reports: with the account root, 1 | 2 | 16, and 32 where this
+    /// build seals shares (the development servers); without the root, nothing.
+    nonisolated static func pqReadsToReport(holdsRoot: Bool, writersOn: Bool) -> Int {
+        guard holdsRoot else { return 0 }
+        return (1 | 2 | 16) | (writersOn ? writesPairs : 0)
+    }
+
+    /// Says what this session's client reads (post-quantum readiness): with
+    /// the account root, bits 1 | 2 (the web view reads vault key v2, which
+    /// this app hands it); without, the client alone. In the background, like
+    /// the publish.
+    private func reportPqReadsInBackground() {
+        // 1 root | 2 vault key v2 | 16 a share's seal alone: the native inbox and the shell's
+        // openShareSeal open it, and both ask for it. 32 where shares are sealed: every seal
+        // then goes with its ML-DSA half (InvitationFinisher.finishBody).
+        let reads = Self.pqReadsToReport(
+            holdsRoot: SDKCrypto.cryptoManager.hasPqRoot(),
+            writersOn: InvitationFinisher.pqSealWritersEnabled(apiBase: AppConfiguration.shared.apiBaseURL))
+        let api = self.api
+        Task {
+            do {
+                _ = try await api.reportPqReads(reads: reads, client: "note-app")
+            } catch {
+                Self.keysLog.notice("post-quantum readiness not reported: \(String(describing: error), privacy: .public)")
+            }
+            // Then what the whole account reads, for this app's own vault writes (VaultV2Writes).
+            VaultV2Writes.refresh()
+        }
+    }
+
+    /// Publishes the account's X-Wing key, signed by its signing key, then its
+    /// ML-DSA key with the account statement (post-quantum signatures),
+    /// which names the X-Wing key and so goes only once that one is in.
+    /// In the background: it never holds up or fails a sign-in, and a
+    /// refusal waits for the next one. `always` is false at launch: there
+    /// each goes out once per account on this device (its own
+    /// marker), because a relaunch is frequent and the server answers each
+    /// publish (20 an hour).
+    private func publishKemKeyInBackground(userId: String, always: Bool) {
+        let marker = "pq.kemKeyPublished.\(userId)"
+        let signingMarker = "pq.mldsaKeyPublished.\(userId)"
+        let kemDone = !always && UserDefaults.standard.bool(forKey: marker)
+        let signingDone = !always && UserDefaults.standard.bool(forKey: signingMarker)
+        if kemDone && signingDone { return }
+        guard SDKCrypto.cryptoManager.hasPqRoot() else { return }
+        let publication: KemKeyPublication
+        do {
+            publication = try SDKCrypto.cryptoManager.accountKemKeyPublication(userId: userId)
+        } catch {
+            Self.keysLog.notice("post-quantum key not published: \(String(describing: error), privacy: .public)")
+            return
+        }
+        var signing: MlDsaKeyPublication?
+        if !signingDone {
+            do {
+                signing = try SDKCrypto.cryptoManager.accountMldsaKeyPublication(userId: userId)
+            } catch {
+                Self.keysLog.notice("post-quantum signing key not published: \(String(describing: error), privacy: .public)")
+            }
+        }
+        let api = self.api
+        Task {
+            if !kemDone {
+                do {
+                    _ = try await api.publishKemKey(kemPublicKey: publication.kemPublicKey,
+                                                    kemKeySignature: publication.kemKeySignature)
+                    UserDefaults.standard.set(true, forKey: marker)
+                } catch {
+                    Self.keysLog.notice("post-quantum key not published: \(String(describing: error), privacy: .public)")
+                    return
+                }
+            }
+            guard let signing else { return }
+            do {
+                _ = try await api.publishMldsaKey(mldsaPublicKey: signing.mldsaPublicKey,
+                                                  pqKeysSignature: signing.pqKeysSignature,
+                                                  pqKeysMldsaSignature: signing.pqKeysMldsaSignature)
+                UserDefaults.standard.set(true, forKey: signingMarker)
+            } catch {
+                Self.keysLog.notice("post-quantum signing key not published: \(String(describing: error), privacy: .public)")
+            }
+        }
     }
 
     /// Exchange a typed code (an authenticator code or a backup code) for the
@@ -933,15 +1044,18 @@ final class AuthManager: ObservableObject {
             bcryptSalt: step1.bcryptSalt ?? "",
             serverPublicB64: step1.serverPublic
         )
+        // With the login key beside the proof (post-quantum).
         let reply = try await api.srpStep2(
             sessionId: step1.sessionId,
             clientPublic: proof.clientPublic,
-            clientProof: proof.clientProof
+            clientProof: proof.clientProof,
+            loginKey: proof.loginKey
         )
         // Nothing in the reply is used (no tokens, no keys, no 2FA token)
         // unless the server proved it holds this account's verifier. This is
-        // before login() looks at either branch.
-        guard Self.serverProofMatches(proof, serverProof: reply.serverProof) else {
+        // before login() looks at either branch. No proof only after it took
+        // the login key sent.
+        guard Self.step2Authenticated(proof, serverProof: reply.serverProof, sentLoginKey: proof.loginKey != nil) else {
             throw AuthError.serverProofRejected
         }
         return reply
@@ -952,6 +1066,14 @@ final class AuthManager: ObservableObject {
     /// client), checked by the SDK in constant time. A missing proof, or the
     /// SDK refusing our own values (a programming error), is a failure,
     /// logged.
+    /// A sign-in's step 2 reply without a server proof is the server taking the
+    /// login key this device sent (it ran no SRP), and stands only then. Otherwise the proof must
+    /// match (`serverProofMatches`).
+    nonisolated static func step2Authenticated(_ proof: SrpLoginProof, serverProof: String?, sentLoginKey: Bool) -> Bool {
+        if serverProof?.isEmpty ?? true { return sentLoginKey }
+        return serverProofMatches(proof, serverProof: serverProof)
+    }
+
     nonisolated static func serverProofMatches(_ proof: SrpLoginProof, serverProof: String?) -> Bool {
         guard let serverProof, !serverProof.isEmpty else { return false }
         do {
@@ -1150,6 +1272,15 @@ final class AuthManager: ObservableObject {
             } catch {
                 Self.keysLog.warning("The signing seed wasn't imported: \(String(describing: error), privacy: .public)")
             }
+        }
+        // The account's post-quantum root, from the master key the password
+        // opened. Non-fatal like the signing key: without it this device waits
+        // for its next sign-in.
+        do {
+            try SDKCrypto.cryptoManager.importPqRootFromMasterKey(masterKeyBase64: masterKeyB64)
+            SDKCrypto.keepVaultKeyV2()
+        } catch {
+            Self.keysLog.warning("post-quantum root not derived: \(String(describing: error), privacy: .public)")
         }
         opened.sharingPrivateKey = keys.sharingPrivateKey
         return opened
@@ -1351,12 +1482,13 @@ final class AuthManager: ObservableObject {
         // slots. NOT the session tokens / userId / profile: login() owns those for
         // the incoming account (saved around this call), and logout() clears them
         // via the deleteAll() it runs after this returns.
-        for key in [KeychainService.Key.masterKey, .vaultKey, .sharingPrivateKey,
+        for key in [KeychainService.Key.masterKey, .vaultKey, .vaultKeyV2, .sharingPrivateKey,
                     .sharingPublicKey, .signingPrivateKey, .deviceId,
                     .attestKeyId, .attestCachedToken,
                     .syncCursor, .syncCursorId] {
             keychain.delete(key: key)
         }
+        VaultV2Writes.forget()
         // The earlier-identity latch, its vault keys and the blobs held for the
         // union belong to the outgoing account. Reset here: otherwise, after a
         // sign-out and sign-in in one process, the next account would never fetch
@@ -1374,7 +1506,7 @@ final class AuthManager: ObservableObject {
         OwedWipe.clear(SDKCrypto.cryptoManager)
         // Clear the app-group widget snapshot + any pending share-extension draft
         // (both carry decrypted note titles / body snippets).
-        SharedAppGroup.writeSnapshot([])
+        WidgetSnapshotPublisher.clear()
         SharedAppGroup.setPendingDraft(nil)
         WidgetCenter.shared.reloadAllTimelines()
         // Sweep decrypted attachment plaintext staged for QuickLook that a crash
@@ -1389,6 +1521,7 @@ final class AuthManager: ObservableObject {
         // account-scoped state that must not carry account A's values into
         // account B on a shared device. Mirrors note-android LocalDataWiper.
         SenderKeyPinStore.shared.reset()
+        SharePairsAnchorStore.shared.reset()
         NoteGenFloorStore.shared.reset()
         // Retired content keys an earlier version kept, every account's.
         Self.dropRetiredContentKeys()
@@ -1442,14 +1575,15 @@ final class AuthManager: ObservableObject {
             step2 = try await api.reauthStep2(
                 sessionId: step1.sessionId,
                 clientPublic: proof.clientPublic,
-                clientProof: proof.clientProof
+                clientProof: proof.clientProof,
+                loginKey: proof.loginKey
             )
         } catch {
             throw Self.reauthRefusal(error)
         }
         // The reauth token is used only if the server proved it holds this
-        // account's verifier.
-        guard Self.serverProofMatches(proof, serverProof: step2.serverProof) else {
+        // account's verifier, or took the login key this device sent.
+        guard Self.step2Authenticated(proof, serverProof: step2.serverProof, sentLoginKey: proof.loginKey != nil) else {
             throw AuthError.reauthServerProofRejected
         }
         return step2.reauthToken
@@ -1643,6 +1777,7 @@ final class AuthManager: ObservableObject {
         // under a key the next launch can reproduce. Mirrors android
         // LocalDataWiper.clearAllTables (the actual cross-account vector).
         keychain.deleteAll()
+        VaultV2Writes.forget()
         NoteStore.shared.reopen()
         currentUser = nil
         isAuthenticated = false

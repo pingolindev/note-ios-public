@@ -59,6 +59,8 @@ final class WebShellModel: NSObject, ObservableObject {
     /// generic sheet.
     @Published var premiumFocus: PremiumSheet.Focus?
     @Published var shareFileURL: URL?
+    /// Apple's document camera, for the page's Scan.
+    private let scanner = DocumentScanner()
     @Published var loadFailed = false
     /// The JavaScript dialog the page is currently blocked on, if any.
     /// See `JSDialogRequest` and the `WKUIDelegate` panel methods below.
@@ -151,6 +153,19 @@ final class WebShellModel: NSObject, ObservableObject {
         let controller = WKUserContentController()
         controller.add(self, name: "pingolinNudge")
         controller.add(self, name: "pingolinSave")
+        // The same save in parts, each answered (WebSaveParts): how the page
+        // sends a file over the one-message limit, to a shell that says it
+        // takes parts (the marker script).
+        controller.addScriptMessageHandler(
+            WebSavePartsHandler(
+                origin: origin,
+                onSharedDone: { [weak self] in self?.openPendingShare() },
+                onScan: { [scanner] done in scanner.scan(done: done) },
+                onFile: { [weak self] url in self?.shareFileURL = url }
+            ),
+            contentWorld: .page,
+            name: WebSaveParts.handlerName
+        )
         controller.addUserScript(WKUserScript(
             source: WebAppDeviceState.buildScript(
                 device: WebAppDeviceState.from(AppConfiguration.shared),
@@ -161,7 +176,7 @@ final class WebShellModel: NSObject, ObservableObject {
             forMainFrameOnly: true
         ))
         controller.addUserScript(WKUserScript(
-            source: markerScript(),
+            source: Self.markerScript(origin: origin, scan: DocumentScanner.isAvailable),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true
         ))
@@ -288,6 +303,9 @@ final class WebShellModel: NSObject, ObservableObject {
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "pingolinNudge")
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "pingolinSave")
         webView?.configuration.userContentController.removeScriptMessageHandler(
+            forName: WebSaveParts.handlerName, contentWorld: .page
+        )
+        webView?.configuration.userContentController.removeScriptMessageHandler(
             forName: WebKeyBridge.handlerName, contentWorld: .page
         )
         webView = nil
@@ -306,6 +324,27 @@ final class WebShellModel: NSObject, ObservableObject {
         if let url = URL(string: origin) {
             webView?.load(URLRequest(url: url))
         }
+    }
+
+    /// Open the oldest share the share extension kept (photos, videos, PDFs;
+    /// SharedInFiles) in a new note: the page reads the files and adds them.
+    /// On every foreground, and again when the page has the files of one, so
+    /// several shares open one after another.
+    func openPendingShare() {
+        guard let root = SharedInFiles.root, let pending = SharedInFiles.takePending(root: root) else { return }
+        navigate(to: Self.newNotePath(for: pending))
+    }
+
+    /// `/new#shared=…&title=…&body=…`. In the fragment, which never reaches
+    /// the server; every value encoded to letters, digits and `-._~` (and %),
+    /// so it is safe in the URL and in the script `navigate(to:)` builds.
+    nonisolated static func newNotePath(for pending: SharedInFiles.Pending) -> String {
+        let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: safe) ?? "" }
+        var parts = ["shared=" + enc(pending.batch)]
+        if !pending.title.isEmpty { parts.append("title=" + enc(pending.title)) }
+        if !pending.body.isEmpty { parts.append("body=" + enc(pending.body)) }
+        return "/new#" + parts.joined(separator: "&")
     }
 
     /// SPA-navigate the page (deep links, push taps). Uses the page's
@@ -688,8 +727,14 @@ final class WebShellModel: NSObject, ObservableObject {
     /// objects onto WKScriptMessageHandler. The page posts to
     /// `window.pingolinNudge` / `window.pingolinSave` (objects Android's
     /// `addWebMessageListener` injects natively), so this shim gives WebKit
-    /// the same surface and the page needs zero platform branches.
-    private func markerScript() -> String {
+    /// the same surface and the page needs zero platform branches. A save in
+    /// parts (`{"op":…}`) goes to the reply handler, and its answer comes back
+    /// on `pingolinSave.onmessage`, as Android's reply proxy delivers it;
+    /// `__pingolinSaveParts` tells the page it may send them. Static, so a
+    /// test can run the very script in WebKit (WebSavePartsWebKitTests).
+    /// `scan`: the device has a document camera (DocumentScanner), so the
+    /// page offers Scan.
+    nonisolated static func markerScript(origin: String, scan: Bool = false) -> String {
         """
         (function(){try{if(location.origin!=='\(origin)')return;
         window.__pingolinNativeShell='pingolin-close';
@@ -697,7 +742,9 @@ final class WebShellModel: NSObject, ObservableObject {
         window.__pingolinShellSignOut='pingolin-signout';
         window.__pingolinShellUpgrade='pingolin-upgrade';
         window.pingolinNudge={postMessage:function(m){window.webkit.messageHandlers.pingolinNudge.postMessage(String(m));}};
-        window.pingolinSave={postMessage:function(m){window.webkit.messageHandlers.pingolinSave.postMessage(String(m));}};
+        window.pingolinSave={onmessage:null,postMessage:function(m){var s=String(m),h=window.webkit.messageHandlers.pingolinSaveParts;if(h&&s.indexOf('{"op":')===0){h.postMessage(s).then(function(r){var f=window.pingolinSave.onmessage;if(typeof r==='string'&&typeof f==='function')f({data:r});},function(){});return;}window.webkit.messageHandlers.pingolinSave.postMessage(s);}};
+        window.__pingolinSaveParts=1;
+        window.__pingolinSharedIn=1;\(scan ? "\nwindow.__pingolinScan=1;" : "")
         }catch(e){}})();
         """
     }
@@ -976,6 +1023,31 @@ extension WebShellModel: WKUIDelegate {
         }
     }
 
+    /// The microphone, for voice recordings (note-ui lib/voiceRecording): to
+    /// the note page only, and nothing else (`mediaCaptureDecision`). iOS asks
+    /// the person once for the app (NSMicrophoneUsageDescription); granting
+    /// here keeps WebKit from asking a second time for the page.
+    func webView(
+        _ webView: WKWebView,
+        requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+        initiatedByFrame frame: WKFrameInfo,
+        type: WKMediaCaptureType,
+        decisionHandler: @escaping (WKPermissionDecision) -> Void
+    ) {
+        decisionHandler(Self.mediaCaptureDecision(
+            scheme: origin.protocol, host: origin.host, port: origin.port, type: type, noteOrigin: self.origin
+        ))
+    }
+
+    /// Grant the microphone alone, to `noteOrigin` alone (`port` 0 is the
+    /// scheme's default, as WKSecurityOrigin gives it).
+    static func mediaCaptureDecision(
+        scheme: String, host: String, port: Int, type: WKMediaCaptureType, noteOrigin: String
+    ) -> WKPermissionDecision {
+        let asked = port == 0 ? "\(scheme)://\(host)" : "\(scheme)://\(host):\(port)"
+        return type == .microphone && asked == noteOrigin ? .grant : .deny
+    }
+
     /// target=_blank: same-origin popups collapse into the shell; everything
     /// else goes to the system browser (same dead-end rule as above).
     func webView(
@@ -1022,11 +1094,9 @@ extension WebShellModel: WKScriptMessageHandler {
                   let bytes = Data(base64Encoded: dataB64)
             else { return }
             // The filename crosses from page content to the filesystem:
-            // keep it to a basename.
-            let safeName = (filename as NSString).lastPathComponent
-                .replacingOccurrences(of: ":", with: "_")
+            // keep it to a basename (WebSaveParts.safeName).
             let dest = FileManager.default.temporaryDirectory
-                .appendingPathComponent(safeName.isEmpty ? "download" : safeName)
+                .appendingPathComponent(WebSaveParts.safeName(filename))
             do {
                 try bytes.write(to: dest, options: .atomic)
                 shareFileURL = dest

@@ -583,6 +583,24 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+    typealias SwiftType = Data
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        let len: Int32 = try readInt(&buf)
+        return Data(try readBytes(&buf, count: Int(len)))
+    }
+
+    public static func write(_ value: Data, into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        writeBytes(&buf, value)
+    }
+}
+
 
 
 
@@ -2673,9 +2691,10 @@ public func FfiConverterTypeCircleManager_lower(_ value: CircleManager) -> UInt6
  * is this address?" hint before pulling a street-level tile.
  *
  * Privacy guarantee: the actual address query never touches the network.
- * The only network traffic is static, version-pinned file downloads from
- * the geocoding CDN, indistinguishable across users. Once the tiers are
- * cached, address search is fully offline.
+ * The only network traffic is static file downloads from the geocoding CDN,
+ * indistinguishable across users. Once the tiers are cached, address search
+ * works offline; about once a week a search also asks, in the background,
+ * whether the CDN has newer ones.
  */
 public protocol CityIndexProtocol: AnyObject, Sendable {
     
@@ -2693,6 +2712,20 @@ public protocol CityIndexProtocol: AnyObject, Sendable {
      * caller can fall through to the global tier cascade. Idempotent.
      */
     func ensureCountryTier(url: String) throws  -> Bool
+    
+    /**
+     * The towns a search finds, best first: how well a name of the town matches
+     * against its size, its distance and the person's own country
+     * (town_search.rs).
+     *
+     * The rows are in the order to show. `search` gives them by size alone, for
+     * a caller that orders them itself.
+     * Ensure a list of well-known places is on disk and open, downloading it from
+     * `url` if not: `tier` 1 holds those of popularity 15,000 and up, 2 those of
+     * 10,000 to 14,999 (compact-v1/landmarks/landmarks-<tier>.sqlite.zst). Kept and
+     * rechecked like the town lists.
+     */
+    func ensureLandmarks(tier: UInt8, url: String) throws 
     
     /**
      * Ensure tier 1 is on disk and loaded. Downloads from `url` if not.
@@ -2716,9 +2749,26 @@ public protocol CityIndexProtocol: AnyObject, Sendable {
     func ensureTier3(url: String) throws 
     
     /**
+     * The town lists the manifest names (`TileGeocoder::cities_version`). When
+     * it is not the version the lists here were last checked under, each one
+     * is asked about again at its next search instead of up to a week later
+     * (`CITY_LIST_RECHECK_MS`). A test phone once kept searching with lists
+     * from before a new publish (no region names) and took "roma" for
+     * Roma, TX, which the new lists put after Rome. The web fetches
+     * its lists again on the same field. The lists of well-known places are
+     * not in it.
+     */
+    func followListsVersion(version: String) 
+    
+    /**
      * Whether the per-country fast-path tier is loaded.
      */
     func isCountryTierLoaded()  -> Bool
+    
+    /**
+     * Whether a list of well-known places (1 or 2) is open.
+     */
+    func isLandmarksLoaded(tier: UInt8)  -> Bool
     
     /**
      * Whether tier 1 (cities5000) is currently available locally.
@@ -2734,6 +2784,14 @@ public protocol CityIndexProtocol: AnyObject, Sendable {
      * Whether tier 3 (cities500-delta over tier 1+2) is loaded.
      */
     func isTier3Loaded()  -> Bool
+    
+    /**
+     * Open a list of well-known places (1 or 2) that is already on disk, never
+     * downloading it: true when it is open. On a metered network the apps open
+     * a list fetched on an unmetered one this way, where `ensure_landmarks` would
+     * download a missing one.
+     */
+    func openLandmarks(tier: UInt8)  -> Bool
     
     /**
      * Search every loaded tier for cities matching `query`. Returns up
@@ -2753,15 +2811,28 @@ public protocol CityIndexProtocol: AnyObject, Sendable {
      */
     func search(query: String, limit: UInt32)  -> [CityResult]
     
+    /**
+     * The well-known places a search finds ("eiffel tower", "tour eiffel"), best
+     * first, by the town search's rule with each place's popularity for a town's
+     * population; with `options.nearly`, those nearly called it when none is. Only
+     * the lists of well-known places are searched, never the towns. A result's
+     * `admin1_name` is where it is: its locality, else its region ("Paris"); its
+     * `tile_id` the area file it stands in.
+     */
+    func searchLandmarks(query: String, limit: UInt32, options: CitySearchOptions)  -> [CityResult]
+    
+    func searchRanked(query: String, limit: UInt32, options: CitySearchOptions)  -> [CityResult]
+    
 }
 /**
  * Local city-name → coordinates index, used as a privacy-preserving "where
  * is this address?" hint before pulling a street-level tile.
  *
  * Privacy guarantee: the actual address query never touches the network.
- * The only network traffic is static, version-pinned file downloads from
- * the geocoding CDN, indistinguishable across users. Once the tiers are
- * cached, address search is fully offline.
+ * The only network traffic is static file downloads from the geocoding CDN,
+ * indistinguishable across users. Once the tiers are cached, address search
+ * works offline; about once a week a search also asks, in the background,
+ * whether the CDN has newer ones.
  */
 open class CityIndex: CityIndexProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -2851,6 +2922,27 @@ open func ensureCountryTier(url: String)throws  -> Bool  {
 }
     
     /**
+     * The towns a search finds, best first: how well a name of the town matches
+     * against its size, its distance and the person's own country
+     * (town_search.rs).
+     *
+     * The rows are in the order to show. `search` gives them by size alone, for
+     * a caller that orders them itself.
+     * Ensure a list of well-known places is on disk and open, downloading it from
+     * `url` if not: `tier` 1 holds those of popularity 15,000 and up, 2 those of
+     * 10,000 to 14,999 (compact-v1/landmarks/landmarks-<tier>.sqlite.zst). Kept and
+     * rechecked like the town lists.
+     */
+open func ensureLandmarks(tier: UInt8, url: String)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cityindex_ensure_landmarks(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt8.lower(tier),
+        FfiConverterString.lower(url),$0
+    )
+}
+}
+    
+    /**
      * Ensure tier 1 is on disk and loaded. Downloads from `url` if not.
      * Call this lazily when the user first opens the address-search UI.
      */
@@ -2890,12 +2982,42 @@ open func ensureTier3(url: String)throws   {try rustCallWithError(FfiConverterTy
 }
     
     /**
+     * The town lists the manifest names (`TileGeocoder::cities_version`). When
+     * it is not the version the lists here were last checked under, each one
+     * is asked about again at its next search instead of up to a week later
+     * (`CITY_LIST_RECHECK_MS`). A test phone once kept searching with lists
+     * from before a new publish (no region names) and took "roma" for
+     * Roma, TX, which the new lists put after Rome. The web fetches
+     * its lists again on the same field. The lists of well-known places are
+     * not in it.
+     */
+open func followListsVersion(version: String)  {try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cityindex_follow_lists_version(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(version),$0
+    )
+}
+}
+    
+    /**
      * Whether the per-country fast-path tier is loaded.
      */
 open func isCountryTierLoaded() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
     uniffi_pingolin_mobile_fn_method_cityindex_is_country_tier_loaded(
             self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Whether a list of well-known places (1 or 2) is open.
+     */
+open func isLandmarksLoaded(tier: UInt8) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cityindex_is_landmarks_loaded(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt8.lower(tier),$0
     )
 })
 }
@@ -2934,6 +3056,21 @@ open func isTier3Loaded() -> Bool  {
 }
     
     /**
+     * Open a list of well-known places (1 or 2) that is already on disk, never
+     * downloading it: true when it is open. On a metered network the apps open
+     * a list fetched on an unmetered one this way, where `ensure_landmarks` would
+     * download a missing one.
+     */
+open func openLandmarks(tier: UInt8) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cityindex_open_landmarks(
+            self.uniffiCloneHandle(),
+        FfiConverterUInt8.lower(tier),$0
+    )
+})
+}
+    
+    /**
      * Search every loaded tier for cities matching `query`. Returns up
      * to `limit` results, ranked by population ACROSS tiers. De-duped by
      * geoname_id (each global tier excludes higher tiers' IDs at build
@@ -2955,6 +3092,36 @@ open func search(query: String, limit: UInt32) -> [CityResult]  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(query),
         FfiConverterUInt32.lower(limit),$0
+    )
+})
+}
+    
+    /**
+     * The well-known places a search finds ("eiffel tower", "tour eiffel"), best
+     * first, by the town search's rule with each place's popularity for a town's
+     * population; with `options.nearly`, those nearly called it when none is. Only
+     * the lists of well-known places are searched, never the towns. A result's
+     * `admin1_name` is where it is: its locality, else its region ("Paris"); its
+     * `tile_id` the area file it stands in.
+     */
+open func searchLandmarks(query: String, limit: UInt32, options: CitySearchOptions) -> [CityResult]  {
+    return try!  FfiConverterSequenceTypeCityResult.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cityindex_search_landmarks(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),
+        FfiConverterUInt32.lower(limit),
+        FfiConverterTypeCitySearchOptions_lower(options),$0
+    )
+})
+}
+    
+open func searchRanked(query: String, limit: UInt32, options: CitySearchOptions) -> [CityResult]  {
+    return try!  FfiConverterSequenceTypeCityResult.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cityindex_search_ranked(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),
+        FfiConverterUInt32.lower(limit),
+        FfiConverterTypeCitySearchOptions_lower(options),$0
     )
 })
 }
@@ -3015,6 +3182,26 @@ public func FfiConverterTypeCityIndex_lower(_ value: CityIndex) -> UInt64 {
 public protocol CryptoManagerProtocol: AnyObject, Sendable {
     
     /**
+     * The signed publication of the account's X-Wing key, the body of
+     * `PUT /api/v1/auth/kem-key`. Needs the root, the sharing key and the
+     * signing key; the server keeps the first key and answers 200 for the
+     * same one, so every sign-in may send it.
+     */
+    func accountKemKeyPublication(userId: String) throws  -> KemKeyPublication
+    
+    /**
+     * The signed publication of the account's ML-DSA-65 key, the body of
+     * `PUT /api/v1/auth/mldsa-key` (post-quantum signatures): the key,
+     * derived from the root, and the account statement (user id, sharing
+     * key, X-Wing key, ML-DSA key) signed by the signing key and by the
+     * ML-DSA key. Send it after the X-Wing key's publication: the
+     * statement names that key, and the server answers 409 without it.
+     * Otherwise as [`Self::account_kem_key_publication`]: the server
+     * keeps the first key, so every sign-in may send it.
+     */
+    func accountMldsaKeyPublication(userId: String) throws  -> MlDsaKeyPublication
+    
+    /**
      * Whether the key in use for `circle_id` came only through an identity
      * from before a password reset: whoever holds that old identity knows it.
      * A device that may rotate the circle rotates it before it seals anything
@@ -3042,9 +3229,18 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func adoptPersonalKey(userId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, wrapSignatureHex: String?, recordedPseudonym: String) throws  -> PersonalKeyVerdict
     
     /**
+     * [`Self::adopt_personal_key`] for a published personal copy that is an X-Wing seal
+     * alone: stored only on `Adopt`, through the path every copy takes, retiring the key held.
+     * `pq_wrap_signature_mldsa_hex`: as in [`Self::check_personal_key_adoption_from_seal`].
+     */
+    func adoptPersonalKeyFromSeal(userId: String, pqWrapHex: String, pqWrapSignatureHex: String, keyVersion: Int32, recordedPseudonym: String, pqWrapSignatureMldsaHex: String?) throws  -> PersonalKeyVerdict
+    
+    /**
      * Overwrite a TOFU pin after the user has confirmed via the safety-number
      * SAS UI. Stamps `user_approved_change_at = now()` so audit logs can
-     * distinguish a fresh pin from a rotation.
+     * distinguish a fresh pin from a rotation. The ML-DSA key pinned for the
+     * member goes with the old keys: the new identity's is pinned from its own
+     * statement (`pin_member_mldsa_key`).
      */
     func approveMemberKeyChange(circleId: String, userId: String, newSharingPubkeyHex: String, newSigningPubkeyHex: String) throws 
     
@@ -3078,6 +3274,24 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func chainRole(circleId: String, userId: String)  -> CircleRole?
     
     /**
+     * Post-quantum reader: what a Note share's X-Wing seal (`pq_wrapped_key`
+     * base64, `pq_wrap_signature` hex, served beside the classical
+     * sealed box) says about `content_key`, the key that box opened to. "same": it verifies under
+     * `signer_hex`, the sharer's PINNED signing key (the one the classical wrap verified under),
+     * and opens with this account's X-Wing key to the same key. "another": it verifies and opens
+     * to another key, a tampered row to refuse like a bad signature. "aside": anything missing,
+     * no root here, or it does not verify or open; the classical box stays the source of truth.
+     * Note web's checkNoteShareXWingSeal, for the iOS shell's key bridge and the phones' readers.
+     *
+     * Post-quantum signatures: `pq_wrap_signature_mldsa_hex` is the ML-DSA half of
+     * the seal's signature (`pq_wrap_signature_mldsa`, hex) and `signer_mldsa_pubkey_hex` the
+     * sharer's ML-DSA key as the app PINNED it beside their classical keys (never a served one).
+     * With both, the seal verifies only if both halves do over the same digest; with either
+     * missing, the Ed25519 half decides, as before.
+     */
+    func checkNoteShareSeal(contentKey: Data, sealBase64: String, signatureHex: String, signerHex: String, senderUserId: String, recipientUserId: String, itemId: String, generation: UInt32, pqWrapSignatureMldsaHex: String?, signerMldsaPubkeyHex: String?)  -> String
+    
+    /**
      * Should this device adopt the SERVER's copy of the account's personal
      * key? `Adopt` only when all of these hold:
      * (a) no personal key this device holds (either slot, any version,
@@ -3095,6 +3309,18 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func checkPersonalKeyAdoption(userId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, wrapSignatureHex: String?, recordedPseudonym: String)  -> PersonalKeyVerdict
     
     /**
+     * Whether the personal key in use here was taken on trust: such a key
+     * is never published or signed here, so skip republishing it.
+     * [`Self::check_personal_key_adoption`] for a published personal copy that is an X-Wing
+     * seal alone (post-quantum): the seal must be signed by this account's own signing key and
+     * open with the root; every other check as for a wrap.
+     *
+     * `pq_wrap_signature_mldsa_hex`: the seal signature's ML-DSA half, which must verify
+     * under this account's own ML-DSA key when present.
+     */
+    func checkPersonalKeyAdoptionFromSeal(userId: String, pqWrapHex: String, pqWrapSignatureHex: String, keyVersion: Int32, recordedPseudonym: String, pqWrapSignatureMldsaHex: String?)  -> PersonalKeyVerdict
+    
+    /**
      * For the device whose personal key IS the recorded one (its adoption
      * check says `OwnCopyMatches`): does the server's PUBLISHED copy still
      * open, with this account's CURRENT keys, to the key in use here? Stores
@@ -3104,6 +3330,14 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * republishing.
      */
     func checkPublishedPersonalCopy(userId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, wrapSignatureHex: String?)  -> PublishedCopyStatus
+    
+    /**
+     * [`Self::check_published_personal_copy`] for a published personal copy that is an X-Wing
+     * seal alone: does it open with the root to the key in use here, signed by this account?
+     * A seal signature's ML-DSA half that does not verify under this account's own
+     * ML-DSA key counts as no signature: the copy is republished.
+     */
+    func checkPublishedPersonalCopyFromSeal(userId: String, pqWrapHex: String, pqWrapSignatureHex: String?, keyVersion: Int32, pqWrapSignatureMldsaHex: String?)  -> PublishedCopyStatus
     
     /**
      * Whether `circle_id` has refresh records here (or a head latched it):
@@ -3744,6 +3978,12 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func forgetCircle(circleId: String)  -> Bool
     
     /**
+     * Generate a fresh 256-bit key for one picture, as 64 lowercase hex
+     * characters. A new picture gets a new key. The caller never logs it.
+     */
+    func generateAvatarKey()  -> String
+    
+    /**
      * Generate a new X25519 keypair for the user
      */
     func generateKeypair()  -> KeyPair
@@ -3837,6 +4077,11 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func hasPeerSessionKeyFor(circleId: String, sessionKeyId: String)  -> Bool
     
     /**
+     * Whether this device holds the account's post-quantum root.
+     */
+    func hasPqRoot()  -> Bool
+    
+    /**
      * Whether this device holds the private key of a recovered identity whose
      * X25519 public key is `sharing_public_key_hex` (hex or base64): one that
      * `import_previous_identities` opened. A public key the server lists proves
@@ -3865,6 +4110,22 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * expires_at_secs is the Unix timestamp (seconds) when this session key expires.
      */
     func importPeerSessionKey(circleId: String, sessionKeyId: String, encryptedSessionKey: String, keyNonce: String, keyVersion: Int32, expiresAtSecs: Int64) throws 
+    
+    /**
+     * Take a root the app kept itself (base64, 32 bytes), as
+     * `import_pq_root_from_master_key` would have derived it.
+     */
+    func importPqRoot(rootBase64: String) throws 
+    
+    /**
+     * Import a private key from base64
+     * Derive the account's post-quantum root from its master key
+     * (base64, 32 bytes), hold it and store it with the other
+     * keys. Call at sign-in, after the master key opened and
+     * after `import_private_key` (installing another identity
+     * drops the root).
+     */
+    func importPqRootFromMasterKey(masterKeyBase64: String) throws 
     
     /**
      * Take in identities recovered from before a password reset.
@@ -3912,15 +4173,35 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func importPreviousIdentitiesV2(sealed: [SealedPreviousIdentity]) throws  -> UInt32
     
     /**
-     * Import a private key from base64
+     * Take in the post-quantum roots of identities recovered from before a
+     * password reset. Pass, per identity, the blob from
+     * `GET /api/v1/auth/previous-identities` `app_sealed_pq_root`
+     * exactly as received. The account portal seals each one at
+     * the restore under
+     *
+     * ```text
+     * wrap = BLAKE3 derive_key("pingolin.account.previous_identity_wrap.v1", current root)
+     * ```
+     *
+     * (never under the X25519-derived wrap of `import_previous_identities`), so
+     * this needs the account's root: `KeyNotFound` without one, as
+     * `import_previous_identities` without a private key. Each root that opens
+     * adds its identity's Note vault key v2 to `previous_vault_keys`; a blob
+     * sealed under a root since replaced opens nothing and is skipped.
+     *
+     * Replaces the roots held before, so pass every identity's. Returns how
+     * many opened.
      */
+    func importPreviousIdentityRoots(sealed: [SealedPreviousIdentity]) throws  -> UInt32
+    
     func importPrivateKey(privateKeyBase64: String) throws 
     
     /**
      * Verify a circle's refresh records, right after every key import,
      * with the records call's reply for that circle (all of it, the first
      * time in a process: `refresh_head_versions`). `key_chain` is the
-     * circle's chain of links from the key import. `members`: everyone on
+     * circle's chain of links from the key import: those it couldn't check
+     * yet are taken here, with the records held. `members`: everyone on
      * this device's member list, with what it confirms about them (this
      * account included). `roster_complete`: the list is complete, so a
      * member a record includes that is still not allowed here makes it
@@ -4019,6 +4300,41 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func noteCircleHasRecords(circleId: String) 
     
     /**
+     * Post-quantum signature writer: the ML-DSA half (hex, 3309 bytes) of a
+     * Note share seal's signature, for the request's `pq_wrap_signature_mldsa`: this account's
+     * ML-DSA-65 signature, by the key its root gives, over the same digest the Ed25519 half signs
+     * (`note_share_xwing_signature_digest` of the seal, `seal_base64`, made for the recipient's
+     * X-Wing key `recipient_kem_pubkey_hex`). The seal itself comes from note-collab-sdk's
+     * `seal_note_share_content_key`. None without the root, or on any malformed input: the
+     * seal then goes with its Ed25519 half alone, as before post-quantum signatures.
+     */
+    func noteShareSealMldsaHalf(sealBase64: String, senderUserId: String, recipientUserId: String, itemId: String, generation: UInt32, recipientKemPubkeyHex: String)  -> String?
+    
+    /**
+     * Note's vault key v2 (base64): `BLAKE3 derive_key("pingolin.note.vault.v2",
+     * root)`, as Note web derives it. For the iOS key-bridge shell, which
+     * hands vault keys to its web view but keeps the root. None without a root.
+     */
+    func noteVaultKeyV2Base64()  -> String?
+    
+    /**
+     * Open a picture sealed by `seal_avatar`. It opens only as this owner's
+     * and under this id; a ciphertext over 131072 bytes is refused unopened.
+     */
+    func openAvatar(avatarKeyHex: String, ownerUserId: String, avatarId: String, nonce: Data, ciphertext: Data) throws  -> Data
+    
+    /**
+     * Seals alone: the content key a Note share's X-Wing seal holds when
+     * the share carries no classical box, if the seal verifies under
+     * `signer_hex` (the sharer's PINNED signing key, as a box's signature must) and opens with
+     * this account's root, or, for a share sealed before an email reset, with an earlier
+     * identity's root restored here (`import_previous_identity_roots`), current root first.
+     * None for anything else: the app treats the share as one it cannot open yet. The seal
+     * signature's ML-DSA half is checked as in [`Self::check_note_share_seal`].
+     */
+    func openNoteShareSeal(sealBase64: String, signatureHex: String, signerHex: String, senderUserId: String, recipientUserId: String, itemId: String, generation: UInt32, pqWrapSignatureMldsaHex: String?, signerMldsaPubkeyHex: String?)  -> Data?
+    
+    /**
      * Read a statement's fields without verifying it (e.g. to find which pin
      * to verify it under). Strict: malformed bytes are an error.
      */
@@ -4033,6 +4349,13 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func persistKeys() throws 
     
     /**
+     * [`PersonalCopySealAlonePlan`] for one of this account's personal copies as served: the
+     * wrap (`encrypted_key` = nonce ‖ ciphertext in hex, `sender_public_key` its ephemeral key,
+     * `wrap_signature_hex`) and the seal beside it, if any. Stores nothing.
+     */
+    func personalCopySealAlonePlan(userId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, wrapSignatureHex: String?, pqWrapHex: String?, pqWrapSignatureHex: String?, pqWrapSignatureMldsaHex: String?)  -> PersonalCopySealAlonePlan
+    
+    /**
      * Whether the server's published copy of the personal key was superseded by
      * a password reset: this device holds no personal key IN USE, the copy opens
      * ONLY with an identity from before the reset, and the key inside is held
@@ -4044,9 +4367,14 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func personalCopySupersededByReset(encryptedKey: String, senderPublicKey: String)  -> Bool
     
     /**
-     * Whether the personal key in use here was taken on trust: such a key
-     * is never published or signed here, so skip republishing it.
+     * [`Self::personal_copy_superseded_by_reset`] for a published personal copy that is an
+     * X-Wing seal alone (post-quantum): no personal key in use here, the seal does not open
+     * with this device's root, and an earlier identity's root restored here opens it to a key
+     * held here retired (as `store_circle_key_with_seal` stored it). The app then mints a new
+     * personal key over it, as for a classical copy.
      */
+    func personalCopySupersededByResetFromSeal(pqWrapHex: String, userId: String, keyVersion: Int32)  -> Bool
+    
     func personalKeyTakenOnTrust()  -> Bool
     
     /**
@@ -4059,6 +4387,29 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * `approve_member_key_change` only after the user has confirmed via SAS.
      */
     func pinMemberKeys(circleId: String, userId: String, sharingPubkeyHex: String, signingPubkeyHex: String) throws  -> PinResult
+    
+    /**
+     * Pin a member's ML-DSA key beside their classical keys (post-quantum signatures), from
+     * their account statement as the server passed it through (`member-public-keys` or
+     * `public-key` with `include_mldsa=1`).
+     *
+     * Taken only beside this circle's pin for the member, which must hold exactly the sharing
+     * and signing keys served (call `pin_member_keys` first; a key change waiting for approval
+     * pins nothing beside it), and only when the statement verifies with that PINNED signing key
+     * and with the ML-DSA key it names. Then: no ML-DSA key pinned for the member (here, or for
+     * the person on the same classical keys) is `NewPinning`, the one pinned is `Matched`, and
+     * another is `Changed`: refused, the pinned key stays. The safety number does not cover the
+     * ML-DSA key and no legitimate change keeps the classical keys, so nothing approves it; an
+     * approved classical key change clears the ML-DSA pin (`approve_member_key_change`).
+     */
+    func pinMemberMldsaKey(circleId: String, userId: String, sharingPubkeyHex: String, signingPubkeyHex: String, kemPubkeyHex: String, mldsaPubkeyHex: String, pqKeysSignatureHex: String, pqKeysMldsaSignatureHex: String) throws  -> MlDsaPinState
+    
+    /**
+     * The ML-DSA key (hex) pinned for `(circle_id, user_id)`: the circle pin's, else the
+     * person's identity pin's when it holds the same classical keys; `None` when none is pinned.
+     * Readers verify a member's ML-DSA signatures under this key only, never a served one.
+     */
+    func pinnedMldsaKey(circleId: String, userId: String)  -> String?
     
     /**
      * Return the pinned **sharing** public key (hex) for `(circle_id, user_id)`,
@@ -4085,6 +4436,13 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * wraps never use the identity pin.
      */
     func pinnedSigningKey(circleId: String, userId: String)  -> String?
+    
+    /**
+     * The root this device holds (base64), for an app that hands it to its
+     * own web view the way it hands the vault key over (Note Android). None
+     * without one.
+     */
+    func pqRootBase64()  -> String?
     
     /**
      * Prepare circle creation by generating a circle key and encrypting it for the creator
@@ -4229,7 +4587,7 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * withdrawn, tombstoned or departed. The keys must change: a version-only
      * re-sign is refused. An address invitation is never renewed.
      */
-    func renewInvitation(circleId: String, renewerUserId: String, originalStatementHex: String, originalSignatureHex: String, newSubjectSharingPublicKeyHex: String, newSubjectSigningPublicKeyHex: String, facts: InvitationRenewalFacts) throws  -> SignedMembershipStatement
+    func renewInvitation(circleId: String, renewerUserId: String, originalStatementHex: String, originalSignatureHex: String, newSubjectSharingPublicKeyHex: String, newSubjectSigningPublicKeyHex: String, facts: InvitationRenewalFacts, originalSignatureMldsaHex: String?) throws  -> SignedMembershipStatement
     
     /**
      * Retire the pins of `circle_id` members that are not in `member_user_ids`
@@ -4239,6 +4597,29 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * were retired. Call after every successful full roster fetch.
      */
     func retainMemberPins(circleId: String, memberUserIds: [String]) throws  -> UInt32
+    
+    /**
+     * Seal a picture under its avatar key, bound to its owner and its id.
+     * `image` is 1 to 131056 bytes: the ciphertext is at most 131072.
+     */
+    func sealAvatar(avatarKeyHex: String, ownerUserId: String, avatarId: String, image: Data) throws  -> AvatarSealed
+    
+    /**
+     * Post-quantum writer: circle `circle_id`'s key at `key_version` (the active one for a
+     * delivery, a rotation's new one once prepared) sealed to a member's X-Wing key, with this
+     * account's signature over the seal under `domain` + ".xwing" (`domain` is the classical
+     * wrap's: the rotation or the member domain), to send beside the classical wrap as
+     * `pq_wrap`/`pq_wrap_signature`.
+     *
+     * Only to a key the member published: their account statement over it must verify under
+     * `recipient_signing_pubkey_hex`, the signing key this device CONFIRMED for them, and name
+     * `recipient_sharing_pubkey_hex`, the sharing key it confirmed. A key the server alone
+     * vouches for is never sealed to. This account's own copy (recipient = sender) is sealed
+     * to the key its root gives. Ok(None) when anything is missing or does not verify: the
+     * classical wrap then goes alone, as before. A personal key slot is refused (an error):
+     * the personal key is never sealed to anyone.
+     */
+    func sealCircleKeyForMember(circleId: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, domain: String, recipientSharingPubkeyHex: String?, recipientSigningPubkeyHex: String?, recipientKemPubkeyHex: String?, kemStatementSignatureHex: String?) throws  -> CircleKeySeal?
     
     /**
      * Sign the creator wrap that `prepare_circle_creation` returned, as OUR
@@ -4326,6 +4707,24 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func storeCircleKey(circleId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, wrapSignatureHex: String?, senderSigningPubkeyHex: String?) throws 
     
     /**
+     * [`Self::store_circle_key`], with the same key sealed to this account's
+     * X-Wing key and the signer's signature over it, as GET /circles and GET
+     * /circles/keys serve them beside the classical wrap (`pq_wrap`,
+     * `pq_wrap_signature`; post-quantum). With the account root held,
+     * the seal is checked under the signer the classical wrap verified
+     * under and must hold the same key: another key is a tampered row,
+     * refused (`SignatureInvalid`). A seal that does not verify or open
+     * is set aside: the classical wrap stays the source of truth for
+     * now. Without a seal this is `store_circle_key`.
+     *
+     * `pq_wrap_signature_mldsa_hex` (post-quantum signatures): the ML-DSA half of the
+     * seal's signature, as served. When the signer's ML-DSA key is known here (ours for our
+     * own copy, else the one pinned for them, `pinned_mldsa_key`), the seal verifies only if
+     * both halves do; when none is known, the half is not checked.
+     */
+    func storeCircleKeyWithSeal(circleId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, wrapSignatureHex: String?, senderSigningPubkeyHex: String?, pqWrapHex: String?, pqWrapSignatureHex: String?, pqWrapSignatureMldsaHex: String?) throws 
+    
+    /**
      * Store a circle's FIRST key only from a member this app has confirmed.
      * `store_circle_key` takes an unauthenticated first key on trust; this
      * refuses one unless
@@ -4340,6 +4739,17 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * a circle this device already holds a key for, use `store_circle_key`.
      */
     func storeFirstCircleKey(circleId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, wrapSignatureHex: String, confirmedSenderSigningPubkeyHex: String, sealedCircleName: EncryptedData?) throws 
+    
+    /**
+     * [`Self::store_first_circle_key`] for a first key that comes as an X-Wing seal alone
+     * (post-quantum): refused unless the seal's signature
+     * verifies under `confirmed_sender_signing_pubkey_hex`, the confirmed sender's PINNED signing
+     * key (ours for our own copy), it opens with this device's root, and, when
+     * `sealed_circle_name` is given, the key opens the circle's name. On any refusal nothing is
+     * stored and the app asks for a fresh copy. `pq_wrap_signature_mldsa_hex`: the seal
+     * signature's ML-DSA half, checked as in [`Self::store_circle_key_with_seal`].
+     */
+    func storeFirstCircleKeyFromSeal(circleId: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, pqWrapHex: String, pqWrapSignatureHex: String, confirmedSenderSigningPubkeyHex: String, sealedCircleName: EncryptedData?, pqWrapSignatureMldsaHex: String?) throws 
     
     /**
      * Unwrap a msg_key and decrypt a location from envelope encryption.
@@ -4424,6 +4834,21 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func unwrapAndDecryptPlaceOpened(targetId: String, wrappedKey: String, wrappedKeyNonce: String, ciphertext: String, ciphertextNonce: String) throws  -> OpenedText
     
     /**
+     * Open a picture's key a member wrapped for the circle, with the circle
+     * key held at exactly `key_version`; no other version is tried, and one
+     * that isn't held is `KeyNotFound`. Refuses a personal key slot. Returns
+     * the avatar key as 64 hex characters.
+     */
+    func unwrapAvatarKeyForCircle(circleId: String, keyVersion: Int32, ownerUserId: String, avatarId: String, nonce: Data, wrapped: Data) throws  -> String
+    
+    /**
+     * Open the owner's own wrap (`wrap_avatar_key_for_self`) with any personal
+     * key held, the one in use first, then the rest, retired ones included.
+     * Returns the avatar key as 64 hex characters.
+     */
+    func unwrapAvatarKeyForSelf(ownerUserId: String, avatarId: String, nonce: Data, wrapped: Data) throws  -> String
+    
+    /**
      * Unwrap a place key. Tries each known circle-key version newest-
      * first, the same way decrypt_data does, so pre-rotation places
      * that were wrapped under an older key version still decrypt.
@@ -4439,11 +4864,27 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
     func unwrapPlaceKeyOpened(targetId: String, wrappedKey: String, wrappedKeyNonce: String) throws  -> OpenedText
     
     /**
+     * Whether an account statement vouches for its ML-DSA key (post-quantum
+     * signatures): both signatures over pingolin-crypto's
+     * `account_pq_keys_statement` verify, the Ed25519 one under `signing_pubkey_hex` (the key the
+     * caller PINNED for the account, never one the server just served) and the ML-DSA one under
+     * the key the statement names. For the pin stores kept outside the SDK (Note's apps), which
+     * pin an ML-DSA key beside the classical keys only when this is true. Hex in; false for
+     * anything malformed.
+     */
+    func verifyAccountPqKeys(userId: String, sharingPubkeyHex: String, signingPubkeyHex: String, kemPubkeyHex: String, mldsaPubkeyHex: String, pqKeysSignatureHex: String, pqKeysMldsaSignatureHex: String)  -> Bool
+    
+    /**
      * Read a head and check it under `signer_signing_public_key_hex` (pass
      * the key this device confirms for that account). None: the signature
      * does not verify. An error for malformed bytes.
+     *
+     * `signature_mldsa_hex`, the signature's ML-DSA half as served, is checked under this
+     * account's own ML-DSA key for its own head, else the one pinned for the head's account in
+     * the head's circle with that signing key (`pinned_mldsa_key_with`); none known, or no half,
+     * leaves the Ed25519 half deciding.
      */
-    func verifyCircleHead(headHex: String, signatureHex: String, signerSigningPublicKeyHex: String) throws  -> CircleHead?
+    func verifyCircleHead(headHex: String, signatureHex: String, signerSigningPublicKeyHex: String, signatureMldsaHex: String?) throws  -> CircleHead?
     
     /**
      * Verify a statement's signature under `signer_signing_public_key_hex`:
@@ -4452,8 +4893,15 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * whose signature does not verify, `Err` a malformed statement, signature
      * or key. Expiry is not checked here: an accepted invitation stays the
      * member's proof after its 7 days; the server refuses expired accepts.
+     *
+     * `signature_mldsa_hex`, the signature's ML-DSA half as served, is checked under the
+     * ML-DSA key pinned on this device for the statement's signer in the statement's circle
+     * (`pinned_mldsa_key_with`: only while that pin's signing key is the one the Ed25519 signature
+     * verified under), or, for this account's own statement, its own; a half that does not
+     * verify there is `Ok(false)`. With no half, or no ML-DSA key known for the signer, the
+     * Ed25519 signature decides, as before.
      */
-    func verifyMembershipStatement(statementHex: String, signatureHex: String, signerSigningPublicKeyHex: String) throws  -> Bool
+    func verifyMembershipStatement(statementHex: String, signatureHex: String, signerSigningPublicKeyHex: String, signatureMldsaHex: String?) throws  -> Bool
     
     /**
      * Verify a statement THIS account signed: under its current signing key,
@@ -4461,7 +4909,7 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * Says which; `Err` for a malformed statement or signature, like
      * `verify_membership_statement`.
      */
-    func verifyOwnMembershipStatement(statementHex: String, signatureHex: String) throws  -> OwnStatementSigner
+    func verifyOwnMembershipStatement(statementHex: String, signatureHex: String, signatureMldsaHex: String?) throws  -> OwnStatementSigner
     
     /**
      * Verify a wrap-context signature against an Ed25519 public key.
@@ -4471,6 +4919,21 @@ public protocol CryptoManagerProtocol: AnyObject, Sendable {
      * the inputs themselves can't be parsed (invalid hex, wrong lengths).
      */
     func verifyWrap(signingPubkeyHex: String, signatureHex: String, params: SignWrapParams) throws  -> Bool
+    
+    /**
+     * Wrap a picture's key for a circle's members, under the circle key IN USE
+     * (the version `get_active_version` names, returned in `key_version`),
+     * bound to the circle, that version, the owner and the picture. The app's
+     * write gates come first, as for a sealed display name. Refuses a personal
+     * key slot.
+     */
+    func wrapAvatarKeyForCircle(circleId: String, avatarKeyHex: String, ownerUserId: String, avatarId: String) throws  -> AvatarKeyWrap
+    
+    /**
+     * Wrap a picture's key for its owner, this account, under the personal key
+     * in use and only that. `key_version` is 0.
+     */
+    func wrapAvatarKeyForSelf(avatarKeyHex: String, ownerUserId: String, avatarId: String) throws  -> AvatarKeyWrap
     
     /**
      * Wrap a circle key for a specific member's public key.
@@ -4582,6 +5045,40 @@ public convenience init() {
 
     
     /**
+     * The signed publication of the account's X-Wing key, the body of
+     * `PUT /api/v1/auth/kem-key`. Needs the root, the sharing key and the
+     * signing key; the server keeps the first key and answers 200 for the
+     * same one, so every sign-in may send it.
+     */
+open func accountKemKeyPublication(userId: String)throws  -> KemKeyPublication  {
+    return try  FfiConverterTypeKemKeyPublication_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_account_kem_key_publication(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),$0
+    )
+})
+}
+    
+    /**
+     * The signed publication of the account's ML-DSA-65 key, the body of
+     * `PUT /api/v1/auth/mldsa-key` (post-quantum signatures): the key,
+     * derived from the root, and the account statement (user id, sharing
+     * key, X-Wing key, ML-DSA key) signed by the signing key and by the
+     * ML-DSA key. Send it after the X-Wing key's publication: the
+     * statement names that key, and the server answers 409 without it.
+     * Otherwise as [`Self::account_kem_key_publication`]: the server
+     * keeps the first key, so every sign-in may send it.
+     */
+open func accountMldsaKeyPublication(userId: String)throws  -> MlDsaKeyPublication  {
+    return try  FfiConverterTypeMlDsaKeyPublication_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_account_mldsa_key_publication(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),$0
+    )
+})
+}
+    
+    /**
      * Whether the key in use for `circle_id` came only through an identity
      * from before a password reset: whoever holds that old identity knows it.
      * A device that may rotate the circle rotates it before it seals anything
@@ -4635,9 +5132,30 @@ open func adoptPersonalKey(userId: String, encryptedKey: String, senderPublicKey
 }
     
     /**
+     * [`Self::adopt_personal_key`] for a published personal copy that is an X-Wing seal
+     * alone: stored only on `Adopt`, through the path every copy takes, retiring the key held.
+     * `pq_wrap_signature_mldsa_hex`: as in [`Self::check_personal_key_adoption_from_seal`].
+     */
+open func adoptPersonalKeyFromSeal(userId: String, pqWrapHex: String, pqWrapSignatureHex: String, keyVersion: Int32, recordedPseudonym: String, pqWrapSignatureMldsaHex: String? = nil)throws  -> PersonalKeyVerdict  {
+    return try  FfiConverterTypePersonalKeyVerdict_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_adopt_personal_key_from_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),
+        FfiConverterString.lower(pqWrapHex),
+        FfiConverterString.lower(pqWrapSignatureHex),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterString.lower(recordedPseudonym),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),$0
+    )
+})
+}
+    
+    /**
      * Overwrite a TOFU pin after the user has confirmed via the safety-number
      * SAS UI. Stamps `user_approved_change_at = now()` so audit logs can
-     * distinguish a fresh pin from a rotation.
+     * distinguish a fresh pin from a rotation. The ML-DSA key pinned for the
+     * member goes with the old keys: the new identity's is pinned from its own
+     * statement (`pin_member_mldsa_key`).
      */
 open func approveMemberKeyChange(circleId: String, userId: String, newSharingPubkeyHex: String, newSigningPubkeyHex: String)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
     uniffi_pingolin_mobile_fn_method_cryptomanager_approve_member_key_change(
@@ -4693,6 +5211,40 @@ open func chainRole(circleId: String, userId: String) -> CircleRole?  {
 }
     
     /**
+     * Post-quantum reader: what a Note share's X-Wing seal (`pq_wrapped_key`
+     * base64, `pq_wrap_signature` hex, served beside the classical
+     * sealed box) says about `content_key`, the key that box opened to. "same": it verifies under
+     * `signer_hex`, the sharer's PINNED signing key (the one the classical wrap verified under),
+     * and opens with this account's X-Wing key to the same key. "another": it verifies and opens
+     * to another key, a tampered row to refuse like a bad signature. "aside": anything missing,
+     * no root here, or it does not verify or open; the classical box stays the source of truth.
+     * Note web's checkNoteShareXWingSeal, for the iOS shell's key bridge and the phones' readers.
+     *
+     * Post-quantum signatures: `pq_wrap_signature_mldsa_hex` is the ML-DSA half of
+     * the seal's signature (`pq_wrap_signature_mldsa`, hex) and `signer_mldsa_pubkey_hex` the
+     * sharer's ML-DSA key as the app PINNED it beside their classical keys (never a served one).
+     * With both, the seal verifies only if both halves do over the same digest; with either
+     * missing, the Ed25519 half decides, as before.
+     */
+open func checkNoteShareSeal(contentKey: Data, sealBase64: String, signatureHex: String, signerHex: String, senderUserId: String, recipientUserId: String, itemId: String, generation: UInt32, pqWrapSignatureMldsaHex: String? = nil, signerMldsaPubkeyHex: String? = nil) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_check_note_share_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(contentKey),
+        FfiConverterString.lower(sealBase64),
+        FfiConverterString.lower(signatureHex),
+        FfiConverterString.lower(signerHex),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterString.lower(itemId),
+        FfiConverterUInt32.lower(generation),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),
+        FfiConverterOptionString.lower(signerMldsaPubkeyHex),$0
+    )
+})
+}
+    
+    /**
      * Should this device adopt the SERVER's copy of the account's personal
      * key? `Adopt` only when all of these hold:
      * (a) no personal key this device holds (either slot, any version,
@@ -4722,6 +5274,30 @@ open func checkPersonalKeyAdoption(userId: String, encryptedKey: String, senderP
 }
     
     /**
+     * Whether the personal key in use here was taken on trust: such a key
+     * is never published or signed here, so skip republishing it.
+     * [`Self::check_personal_key_adoption`] for a published personal copy that is an X-Wing
+     * seal alone (post-quantum): the seal must be signed by this account's own signing key and
+     * open with the root; every other check as for a wrap.
+     *
+     * `pq_wrap_signature_mldsa_hex`: the seal signature's ML-DSA half, which must verify
+     * under this account's own ML-DSA key when present.
+     */
+open func checkPersonalKeyAdoptionFromSeal(userId: String, pqWrapHex: String, pqWrapSignatureHex: String, keyVersion: Int32, recordedPseudonym: String, pqWrapSignatureMldsaHex: String? = nil) -> PersonalKeyVerdict  {
+    return try!  FfiConverterTypePersonalKeyVerdict_lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_check_personal_key_adoption_from_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),
+        FfiConverterString.lower(pqWrapHex),
+        FfiConverterString.lower(pqWrapSignatureHex),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterString.lower(recordedPseudonym),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),$0
+    )
+})
+}
+    
+    /**
      * For the device whose personal key IS the recorded one (its adoption
      * check says `OwnCopyMatches`): does the server's PUBLISHED copy still
      * open, with this account's CURRENT keys, to the key in use here? Stores
@@ -4739,6 +5315,25 @@ open func checkPublishedPersonalCopy(userId: String, encryptedKey: String, sende
         FfiConverterString.lower(senderPublicKey),
         FfiConverterInt32.lower(keyVersion),
         FfiConverterOptionString.lower(wrapSignatureHex),$0
+    )
+})
+}
+    
+    /**
+     * [`Self::check_published_personal_copy`] for a published personal copy that is an X-Wing
+     * seal alone: does it open with the root to the key in use here, signed by this account?
+     * A seal signature's ML-DSA half that does not verify under this account's own
+     * ML-DSA key counts as no signature: the copy is republished.
+     */
+open func checkPublishedPersonalCopyFromSeal(userId: String, pqWrapHex: String, pqWrapSignatureHex: String?, keyVersion: Int32, pqWrapSignatureMldsaHex: String? = nil) -> PublishedCopyStatus  {
+    return try!  FfiConverterTypePublishedCopyStatus_lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_check_published_personal_copy_from_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),
+        FfiConverterString.lower(pqWrapHex),
+        FfiConverterOptionString.lower(pqWrapSignatureHex),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),$0
     )
 })
 }
@@ -5871,6 +6466,18 @@ open func forgetCircle(circleId: String) -> Bool  {
 }
     
     /**
+     * Generate a fresh 256-bit key for one picture, as 64 lowercase hex
+     * characters. A new picture gets a new key. The caller never logs it.
+     */
+open func generateAvatarKey() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_generate_avatar_key(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
      * Generate a new X25519 keypair for the user
      */
 open func generateKeypair() -> KeyPair  {
@@ -6044,6 +6651,17 @@ open func hasPeerSessionKeyFor(circleId: String, sessionKeyId: String) -> Bool  
 }
     
     /**
+     * Whether this device holds the account's post-quantum root.
+     */
+open func hasPqRoot() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_has_pq_root(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
      * Whether this device holds the private key of a recovered identity whose
      * X25519 public key is `sharing_public_key_hex` (hex or base64): one that
      * `import_previous_identities` opened. A public key the server lists proves
@@ -6110,6 +6728,34 @@ open func importPeerSessionKey(circleId: String, sessionKeyId: String, encrypted
 }
     
     /**
+     * Take a root the app kept itself (base64, 32 bytes), as
+     * `import_pq_root_from_master_key` would have derived it.
+     */
+open func importPqRoot(rootBase64: String)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_import_pq_root(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(rootBase64),$0
+    )
+}
+}
+    
+    /**
+     * Import a private key from base64
+     * Derive the account's post-quantum root from its master key
+     * (base64, 32 bytes), hold it and store it with the other
+     * keys. Call at sign-in, after the master key opened and
+     * after `import_private_key` (installing another identity
+     * drops the root).
+     */
+open func importPqRootFromMasterKey(masterKeyBase64: String)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_import_pq_root_from_master_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(masterKeyBase64),$0
+    )
+}
+}
+    
+    /**
      * Take in identities recovered from before a password reset.
      *
      * An email password reset replaces the account keypair. Every circle key was
@@ -6169,8 +6815,34 @@ open func importPreviousIdentitiesV2(sealed: [SealedPreviousIdentity])throws  ->
 }
     
     /**
-     * Import a private key from base64
+     * Take in the post-quantum roots of identities recovered from before a
+     * password reset. Pass, per identity, the blob from
+     * `GET /api/v1/auth/previous-identities` `app_sealed_pq_root`
+     * exactly as received. The account portal seals each one at
+     * the restore under
+     *
+     * ```text
+     * wrap = BLAKE3 derive_key("pingolin.account.previous_identity_wrap.v1", current root)
+     * ```
+     *
+     * (never under the X25519-derived wrap of `import_previous_identities`), so
+     * this needs the account's root: `KeyNotFound` without one, as
+     * `import_previous_identities` without a private key. Each root that opens
+     * adds its identity's Note vault key v2 to `previous_vault_keys`; a blob
+     * sealed under a root since replaced opens nothing and is skipped.
+     *
+     * Replaces the roots held before, so pass every identity's. Returns how
+     * many opened.
      */
+open func importPreviousIdentityRoots(sealed: [SealedPreviousIdentity])throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_import_previous_identity_roots(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeSealedPreviousIdentity.lower(sealed),$0
+    )
+})
+}
+    
 open func importPrivateKey(privateKeyBase64: String)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
     uniffi_pingolin_mobile_fn_method_cryptomanager_import_private_key(
             self.uniffiCloneHandle(),
@@ -6183,7 +6855,8 @@ open func importPrivateKey(privateKeyBase64: String)throws   {try rustCallWithEr
      * Verify a circle's refresh records, right after every key import,
      * with the records call's reply for that circle (all of it, the first
      * time in a process: `refresh_head_versions`). `key_chain` is the
-     * circle's chain of links from the key import. `members`: everyone on
+     * circle's chain of links from the key import: those it couldn't check
+     * yet are taken here, with the records held. `members`: everyone on
      * this device's member list, with what it confirms about them (this
      * account included). `roster_complete`: the list is complete, so a
      * member a record includes that is still not allowed here makes it
@@ -6347,6 +7020,85 @@ open func noteCircleHasRecords(circleId: String)  {try! rustCall() {
 }
     
     /**
+     * Post-quantum signature writer: the ML-DSA half (hex, 3309 bytes) of a
+     * Note share seal's signature, for the request's `pq_wrap_signature_mldsa`: this account's
+     * ML-DSA-65 signature, by the key its root gives, over the same digest the Ed25519 half signs
+     * (`note_share_xwing_signature_digest` of the seal, `seal_base64`, made for the recipient's
+     * X-Wing key `recipient_kem_pubkey_hex`). The seal itself comes from note-collab-sdk's
+     * `seal_note_share_content_key`. None without the root, or on any malformed input: the
+     * seal then goes with its Ed25519 half alone, as before post-quantum signatures.
+     */
+open func noteShareSealMldsaHalf(sealBase64: String, senderUserId: String, recipientUserId: String, itemId: String, generation: UInt32, recipientKemPubkeyHex: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_note_share_seal_mldsa_half(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sealBase64),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterString.lower(itemId),
+        FfiConverterUInt32.lower(generation),
+        FfiConverterString.lower(recipientKemPubkeyHex),$0
+    )
+})
+}
+    
+    /**
+     * Note's vault key v2 (base64): `BLAKE3 derive_key("pingolin.note.vault.v2",
+     * root)`, as Note web derives it. For the iOS key-bridge shell, which
+     * hands vault keys to its web view but keeps the root. None without a root.
+     */
+open func noteVaultKeyV2Base64() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_note_vault_key_v2_base64(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Open a picture sealed by `seal_avatar`. It opens only as this owner's
+     * and under this id; a ciphertext over 131072 bytes is refused unopened.
+     */
+open func openAvatar(avatarKeyHex: String, ownerUserId: String, avatarId: String, nonce: Data, ciphertext: Data)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_open_avatar(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(avatarKeyHex),
+        FfiConverterString.lower(ownerUserId),
+        FfiConverterString.lower(avatarId),
+        FfiConverterData.lower(nonce),
+        FfiConverterData.lower(ciphertext),$0
+    )
+})
+}
+    
+    /**
+     * Seals alone: the content key a Note share's X-Wing seal holds when
+     * the share carries no classical box, if the seal verifies under
+     * `signer_hex` (the sharer's PINNED signing key, as a box's signature must) and opens with
+     * this account's root, or, for a share sealed before an email reset, with an earlier
+     * identity's root restored here (`import_previous_identity_roots`), current root first.
+     * None for anything else: the app treats the share as one it cannot open yet. The seal
+     * signature's ML-DSA half is checked as in [`Self::check_note_share_seal`].
+     */
+open func openNoteShareSeal(sealBase64: String, signatureHex: String, signerHex: String, senderUserId: String, recipientUserId: String, itemId: String, generation: UInt32, pqWrapSignatureMldsaHex: String? = nil, signerMldsaPubkeyHex: String? = nil) -> Data?  {
+    return try!  FfiConverterOptionData.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_open_note_share_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(sealBase64),
+        FfiConverterString.lower(signatureHex),
+        FfiConverterString.lower(signerHex),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterString.lower(itemId),
+        FfiConverterUInt32.lower(generation),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),
+        FfiConverterOptionString.lower(signerMldsaPubkeyHex),$0
+    )
+})
+}
+    
+    /**
      * Read a statement's fields without verifying it (e.g. to find which pin
      * to verify it under). Strict: malformed bytes are an error.
      */
@@ -6373,6 +7125,27 @@ open func persistKeys()throws   {try rustCallWithError(FfiConverterTypeMobileErr
 }
     
     /**
+     * [`PersonalCopySealAlonePlan`] for one of this account's personal copies as served: the
+     * wrap (`encrypted_key` = nonce ‖ ciphertext in hex, `sender_public_key` its ephemeral key,
+     * `wrap_signature_hex`) and the seal beside it, if any. Stores nothing.
+     */
+open func personalCopySealAlonePlan(userId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, wrapSignatureHex: String?, pqWrapHex: String?, pqWrapSignatureHex: String?, pqWrapSignatureMldsaHex: String?) -> PersonalCopySealAlonePlan  {
+    return try!  FfiConverterTypePersonalCopySealAlonePlan_lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_personal_copy_seal_alone_plan(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),
+        FfiConverterString.lower(encryptedKey),
+        FfiConverterString.lower(senderPublicKey),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterOptionString.lower(wrapSignatureHex),
+        FfiConverterOptionString.lower(pqWrapHex),
+        FfiConverterOptionString.lower(pqWrapSignatureHex),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),$0
+    )
+})
+}
+    
+    /**
      * Whether the server's published copy of the personal key was superseded by
      * a password reset: this device holds no personal key IN USE, the copy opens
      * ONLY with an identity from before the reset, and the key inside is held
@@ -6392,9 +7165,23 @@ open func personalCopySupersededByReset(encryptedKey: String, senderPublicKey: S
 }
     
     /**
-     * Whether the personal key in use here was taken on trust: such a key
-     * is never published or signed here, so skip republishing it.
+     * [`Self::personal_copy_superseded_by_reset`] for a published personal copy that is an
+     * X-Wing seal alone (post-quantum): no personal key in use here, the seal does not open
+     * with this device's root, and an earlier identity's root restored here opens it to a key
+     * held here retired (as `store_circle_key_with_seal` stored it). The app then mints a new
+     * personal key over it, as for a classical copy.
      */
+open func personalCopySupersededByResetFromSeal(pqWrapHex: String, userId: String, keyVersion: Int32) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_personal_copy_superseded_by_reset_from_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(pqWrapHex),
+        FfiConverterString.lower(userId),
+        FfiConverterInt32.lower(keyVersion),$0
+    )
+})
+}
+    
 open func personalKeyTakenOnTrust() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
     uniffi_pingolin_mobile_fn_method_cryptomanager_personal_key_taken_on_trust(
@@ -6420,6 +7207,51 @@ open func pinMemberKeys(circleId: String, userId: String, sharingPubkeyHex: Stri
         FfiConverterString.lower(userId),
         FfiConverterString.lower(sharingPubkeyHex),
         FfiConverterString.lower(signingPubkeyHex),$0
+    )
+})
+}
+    
+    /**
+     * Pin a member's ML-DSA key beside their classical keys (post-quantum signatures), from
+     * their account statement as the server passed it through (`member-public-keys` or
+     * `public-key` with `include_mldsa=1`).
+     *
+     * Taken only beside this circle's pin for the member, which must hold exactly the sharing
+     * and signing keys served (call `pin_member_keys` first; a key change waiting for approval
+     * pins nothing beside it), and only when the statement verifies with that PINNED signing key
+     * and with the ML-DSA key it names. Then: no ML-DSA key pinned for the member (here, or for
+     * the person on the same classical keys) is `NewPinning`, the one pinned is `Matched`, and
+     * another is `Changed`: refused, the pinned key stays. The safety number does not cover the
+     * ML-DSA key and no legitimate change keeps the classical keys, so nothing approves it; an
+     * approved classical key change clears the ML-DSA pin (`approve_member_key_change`).
+     */
+open func pinMemberMldsaKey(circleId: String, userId: String, sharingPubkeyHex: String, signingPubkeyHex: String, kemPubkeyHex: String, mldsaPubkeyHex: String, pqKeysSignatureHex: String, pqKeysMldsaSignatureHex: String)throws  -> MlDsaPinState  {
+    return try  FfiConverterTypeMlDsaPinState_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_pin_member_mldsa_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterString.lower(userId),
+        FfiConverterString.lower(sharingPubkeyHex),
+        FfiConverterString.lower(signingPubkeyHex),
+        FfiConverterString.lower(kemPubkeyHex),
+        FfiConverterString.lower(mldsaPubkeyHex),
+        FfiConverterString.lower(pqKeysSignatureHex),
+        FfiConverterString.lower(pqKeysMldsaSignatureHex),$0
+    )
+})
+}
+    
+    /**
+     * The ML-DSA key (hex) pinned for `(circle_id, user_id)`: the circle pin's, else the
+     * person's identity pin's when it holds the same classical keys; `None` when none is pinned.
+     * Readers verify a member's ML-DSA signatures under this key only, never a served one.
+     */
+open func pinnedMldsaKey(circleId: String, userId: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_pinned_mldsa_key(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterString.lower(userId),$0
     )
 })
 }
@@ -6462,6 +7294,19 @@ open func pinnedSigningKey(circleId: String, userId: String) -> String?  {
             self.uniffiCloneHandle(),
         FfiConverterString.lower(circleId),
         FfiConverterString.lower(userId),$0
+    )
+})
+}
+    
+    /**
+     * The root this device holds (base64), for an app that hands it to its
+     * own web view the way it hands the vault key over (Note Android). None
+     * without one.
+     */
+open func pqRootBase64() -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_pq_root_base64(
+            self.uniffiCloneHandle(),$0
     )
 })
 }
@@ -6695,7 +7540,7 @@ open func registerSecureStorage(storage: KeyStorageCallback)  {try! rustCall() {
      * withdrawn, tombstoned or departed. The keys must change: a version-only
      * re-sign is refused. An address invitation is never renewed.
      */
-open func renewInvitation(circleId: String, renewerUserId: String, originalStatementHex: String, originalSignatureHex: String, newSubjectSharingPublicKeyHex: String, newSubjectSigningPublicKeyHex: String, facts: InvitationRenewalFacts)throws  -> SignedMembershipStatement  {
+open func renewInvitation(circleId: String, renewerUserId: String, originalStatementHex: String, originalSignatureHex: String, newSubjectSharingPublicKeyHex: String, newSubjectSigningPublicKeyHex: String, facts: InvitationRenewalFacts, originalSignatureMldsaHex: String? = nil)throws  -> SignedMembershipStatement  {
     return try  FfiConverterTypeSignedMembershipStatement_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
     uniffi_pingolin_mobile_fn_method_cryptomanager_renew_invitation(
             self.uniffiCloneHandle(),
@@ -6705,7 +7550,8 @@ open func renewInvitation(circleId: String, renewerUserId: String, originalState
         FfiConverterString.lower(originalSignatureHex),
         FfiConverterString.lower(newSubjectSharingPublicKeyHex),
         FfiConverterString.lower(newSubjectSigningPublicKeyHex),
-        FfiConverterTypeInvitationRenewalFacts_lower(facts),$0
+        FfiConverterTypeInvitationRenewalFacts_lower(facts),
+        FfiConverterOptionString.lower(originalSignatureMldsaHex),$0
     )
 })
 }
@@ -6723,6 +7569,54 @@ open func retainMemberPins(circleId: String, memberUserIds: [String])throws  -> 
             self.uniffiCloneHandle(),
         FfiConverterString.lower(circleId),
         FfiConverterSequenceString.lower(memberUserIds),$0
+    )
+})
+}
+    
+    /**
+     * Seal a picture under its avatar key, bound to its owner and its id.
+     * `image` is 1 to 131056 bytes: the ciphertext is at most 131072.
+     */
+open func sealAvatar(avatarKeyHex: String, ownerUserId: String, avatarId: String, image: Data)throws  -> AvatarSealed  {
+    return try  FfiConverterTypeAvatarSealed_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_seal_avatar(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(avatarKeyHex),
+        FfiConverterString.lower(ownerUserId),
+        FfiConverterString.lower(avatarId),
+        FfiConverterData.lower(image),$0
+    )
+})
+}
+    
+    /**
+     * Post-quantum writer: circle `circle_id`'s key at `key_version` (the active one for a
+     * delivery, a rotation's new one once prepared) sealed to a member's X-Wing key, with this
+     * account's signature over the seal under `domain` + ".xwing" (`domain` is the classical
+     * wrap's: the rotation or the member domain), to send beside the classical wrap as
+     * `pq_wrap`/`pq_wrap_signature`.
+     *
+     * Only to a key the member published: their account statement over it must verify under
+     * `recipient_signing_pubkey_hex`, the signing key this device CONFIRMED for them, and name
+     * `recipient_sharing_pubkey_hex`, the sharing key it confirmed. A key the server alone
+     * vouches for is never sealed to. This account's own copy (recipient = sender) is sealed
+     * to the key its root gives. Ok(None) when anything is missing or does not verify: the
+     * classical wrap then goes alone, as before. A personal key slot is refused (an error):
+     * the personal key is never sealed to anyone.
+     */
+open func sealCircleKeyForMember(circleId: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, domain: String, recipientSharingPubkeyHex: String?, recipientSigningPubkeyHex: String?, recipientKemPubkeyHex: String?, kemStatementSignatureHex: String?)throws  -> CircleKeySeal?  {
+    return try  FfiConverterOptionTypeCircleKeySeal.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_seal_circle_key_for_member(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterString.lower(domain),
+        FfiConverterOptionString.lower(recipientSharingPubkeyHex),
+        FfiConverterOptionString.lower(recipientSigningPubkeyHex),
+        FfiConverterOptionString.lower(recipientKemPubkeyHex),
+        FfiConverterOptionString.lower(kemStatementSignatureHex),$0
     )
 })
 }
@@ -6905,6 +7799,40 @@ open func storeCircleKey(circleId: String, encryptedKey: String, senderPublicKey
 }
     
     /**
+     * [`Self::store_circle_key`], with the same key sealed to this account's
+     * X-Wing key and the signer's signature over it, as GET /circles and GET
+     * /circles/keys serve them beside the classical wrap (`pq_wrap`,
+     * `pq_wrap_signature`; post-quantum). With the account root held,
+     * the seal is checked under the signer the classical wrap verified
+     * under and must hold the same key: another key is a tampered row,
+     * refused (`SignatureInvalid`). A seal that does not verify or open
+     * is set aside: the classical wrap stays the source of truth for
+     * now. Without a seal this is `store_circle_key`.
+     *
+     * `pq_wrap_signature_mldsa_hex` (post-quantum signatures): the ML-DSA half of the
+     * seal's signature, as served. When the signer's ML-DSA key is known here (ours for our
+     * own copy, else the one pinned for them, `pinned_mldsa_key`), the seal verifies only if
+     * both halves do; when none is known, the half is not checked.
+     */
+open func storeCircleKeyWithSeal(circleId: String, encryptedKey: String, senderPublicKey: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, wrapSignatureHex: String?, senderSigningPubkeyHex: String?, pqWrapHex: String?, pqWrapSignatureHex: String?, pqWrapSignatureMldsaHex: String? = nil)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_store_circle_key_with_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterString.lower(encryptedKey),
+        FfiConverterString.lower(senderPublicKey),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterOptionString.lower(wrapSignatureHex),
+        FfiConverterOptionString.lower(senderSigningPubkeyHex),
+        FfiConverterOptionString.lower(pqWrapHex),
+        FfiConverterOptionString.lower(pqWrapSignatureHex),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),$0
+    )
+}
+}
+    
+    /**
      * Store a circle's FIRST key only from a member this app has confirmed.
      * `store_circle_key` takes an unauthenticated first key on trust; this
      * refuses one unless
@@ -6930,6 +7858,31 @@ open func storeFirstCircleKey(circleId: String, encryptedKey: String, senderPubl
         FfiConverterString.lower(wrapSignatureHex),
         FfiConverterString.lower(confirmedSenderSigningPubkeyHex),
         FfiConverterOptionTypeEncryptedData.lower(sealedCircleName),$0
+    )
+}
+}
+    
+    /**
+     * [`Self::store_first_circle_key`] for a first key that comes as an X-Wing seal alone
+     * (post-quantum): refused unless the seal's signature
+     * verifies under `confirmed_sender_signing_pubkey_hex`, the confirmed sender's PINNED signing
+     * key (ours for our own copy), it opens with this device's root, and, when
+     * `sealed_circle_name` is given, the key opens the circle's name. On any refusal nothing is
+     * stored and the app asks for a fresh copy. `pq_wrap_signature_mldsa_hex`: the seal
+     * signature's ML-DSA half, checked as in [`Self::store_circle_key_with_seal`].
+     */
+open func storeFirstCircleKeyFromSeal(circleId: String, keyVersion: Int32, senderUserId: String, recipientUserId: String, pqWrapHex: String, pqWrapSignatureHex: String, confirmedSenderSigningPubkeyHex: String, sealedCircleName: EncryptedData?, pqWrapSignatureMldsaHex: String? = nil)throws   {try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_store_first_circle_key_from_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterString.lower(pqWrapHex),
+        FfiConverterString.lower(pqWrapSignatureHex),
+        FfiConverterString.lower(confirmedSenderSigningPubkeyHex),
+        FfiConverterOptionTypeEncryptedData.lower(sealedCircleName),
+        FfiConverterOptionString.lower(pqWrapSignatureMldsaHex),$0
     )
 }
 }
@@ -7085,6 +8038,43 @@ open func unwrapAndDecryptPlaceOpened(targetId: String, wrappedKey: String, wrap
 }
     
     /**
+     * Open a picture's key a member wrapped for the circle, with the circle
+     * key held at exactly `key_version`; no other version is tried, and one
+     * that isn't held is `KeyNotFound`. Refuses a personal key slot. Returns
+     * the avatar key as 64 hex characters.
+     */
+open func unwrapAvatarKeyForCircle(circleId: String, keyVersion: Int32, ownerUserId: String, avatarId: String, nonce: Data, wrapped: Data)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_unwrap_avatar_key_for_circle(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterInt32.lower(keyVersion),
+        FfiConverterString.lower(ownerUserId),
+        FfiConverterString.lower(avatarId),
+        FfiConverterData.lower(nonce),
+        FfiConverterData.lower(wrapped),$0
+    )
+})
+}
+    
+    /**
+     * Open the owner's own wrap (`wrap_avatar_key_for_self`) with any personal
+     * key held, the one in use first, then the rest, retired ones included.
+     * Returns the avatar key as 64 hex characters.
+     */
+open func unwrapAvatarKeyForSelf(ownerUserId: String, avatarId: String, nonce: Data, wrapped: Data)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_unwrap_avatar_key_for_self(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(ownerUserId),
+        FfiConverterString.lower(avatarId),
+        FfiConverterData.lower(nonce),
+        FfiConverterData.lower(wrapped),$0
+    )
+})
+}
+    
+    /**
      * Unwrap a place key. Tries each known circle-key version newest-
      * first, the same way decrypt_data does, so pre-rotation places
      * that were wrapped under an older key version still decrypt.
@@ -7118,17 +8108,47 @@ open func unwrapPlaceKeyOpened(targetId: String, wrappedKey: String, wrappedKeyN
 }
     
     /**
+     * Whether an account statement vouches for its ML-DSA key (post-quantum
+     * signatures): both signatures over pingolin-crypto's
+     * `account_pq_keys_statement` verify, the Ed25519 one under `signing_pubkey_hex` (the key the
+     * caller PINNED for the account, never one the server just served) and the ML-DSA one under
+     * the key the statement names. For the pin stores kept outside the SDK (Note's apps), which
+     * pin an ML-DSA key beside the classical keys only when this is true. Hex in; false for
+     * anything malformed.
+     */
+open func verifyAccountPqKeys(userId: String, sharingPubkeyHex: String, signingPubkeyHex: String, kemPubkeyHex: String, mldsaPubkeyHex: String, pqKeysSignatureHex: String, pqKeysMldsaSignatureHex: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_verify_account_pq_keys(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(userId),
+        FfiConverterString.lower(sharingPubkeyHex),
+        FfiConverterString.lower(signingPubkeyHex),
+        FfiConverterString.lower(kemPubkeyHex),
+        FfiConverterString.lower(mldsaPubkeyHex),
+        FfiConverterString.lower(pqKeysSignatureHex),
+        FfiConverterString.lower(pqKeysMldsaSignatureHex),$0
+    )
+})
+}
+    
+    /**
      * Read a head and check it under `signer_signing_public_key_hex` (pass
      * the key this device confirms for that account). None: the signature
      * does not verify. An error for malformed bytes.
+     *
+     * `signature_mldsa_hex`, the signature's ML-DSA half as served, is checked under this
+     * account's own ML-DSA key for its own head, else the one pinned for the head's account in
+     * the head's circle with that signing key (`pinned_mldsa_key_with`); none known, or no half,
+     * leaves the Ed25519 half deciding.
      */
-open func verifyCircleHead(headHex: String, signatureHex: String, signerSigningPublicKeyHex: String)throws  -> CircleHead?  {
+open func verifyCircleHead(headHex: String, signatureHex: String, signerSigningPublicKeyHex: String, signatureMldsaHex: String? = nil)throws  -> CircleHead?  {
     return try  FfiConverterOptionTypeCircleHead.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
     uniffi_pingolin_mobile_fn_method_cryptomanager_verify_circle_head(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(headHex),
         FfiConverterString.lower(signatureHex),
-        FfiConverterString.lower(signerSigningPublicKeyHex),$0
+        FfiConverterString.lower(signerSigningPublicKeyHex),
+        FfiConverterOptionString.lower(signatureMldsaHex),$0
     )
 })
 }
@@ -7140,14 +8160,22 @@ open func verifyCircleHead(headHex: String, signatureHex: String, signerSigningP
      * whose signature does not verify, `Err` a malformed statement, signature
      * or key. Expiry is not checked here: an accepted invitation stays the
      * member's proof after its 7 days; the server refuses expired accepts.
+     *
+     * `signature_mldsa_hex`, the signature's ML-DSA half as served, is checked under the
+     * ML-DSA key pinned on this device for the statement's signer in the statement's circle
+     * (`pinned_mldsa_key_with`: only while that pin's signing key is the one the Ed25519 signature
+     * verified under), or, for this account's own statement, its own; a half that does not
+     * verify there is `Ok(false)`. With no half, or no ML-DSA key known for the signer, the
+     * Ed25519 signature decides, as before.
      */
-open func verifyMembershipStatement(statementHex: String, signatureHex: String, signerSigningPublicKeyHex: String)throws  -> Bool  {
+open func verifyMembershipStatement(statementHex: String, signatureHex: String, signerSigningPublicKeyHex: String, signatureMldsaHex: String? = nil)throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
     uniffi_pingolin_mobile_fn_method_cryptomanager_verify_membership_statement(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(statementHex),
         FfiConverterString.lower(signatureHex),
-        FfiConverterString.lower(signerSigningPublicKeyHex),$0
+        FfiConverterString.lower(signerSigningPublicKeyHex),
+        FfiConverterOptionString.lower(signatureMldsaHex),$0
     )
 })
 }
@@ -7158,12 +8186,13 @@ open func verifyMembershipStatement(statementHex: String, signatureHex: String, 
      * Says which; `Err` for a malformed statement or signature, like
      * `verify_membership_statement`.
      */
-open func verifyOwnMembershipStatement(statementHex: String, signatureHex: String)throws  -> OwnStatementSigner  {
+open func verifyOwnMembershipStatement(statementHex: String, signatureHex: String, signatureMldsaHex: String? = nil)throws  -> OwnStatementSigner  {
     return try  FfiConverterTypeOwnStatementSigner_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
     uniffi_pingolin_mobile_fn_method_cryptomanager_verify_own_membership_statement(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(statementHex),
-        FfiConverterString.lower(signatureHex),$0
+        FfiConverterString.lower(signatureHex),
+        FfiConverterOptionString.lower(signatureMldsaHex),$0
     )
 })
 }
@@ -7182,6 +8211,40 @@ open func verifyWrap(signingPubkeyHex: String, signatureHex: String, params: Sig
         FfiConverterString.lower(signingPubkeyHex),
         FfiConverterString.lower(signatureHex),
         FfiConverterTypeSignWrapParams_lower(params),$0
+    )
+})
+}
+    
+    /**
+     * Wrap a picture's key for a circle's members, under the circle key IN USE
+     * (the version `get_active_version` names, returned in `key_version`),
+     * bound to the circle, that version, the owner and the picture. The app's
+     * write gates come first, as for a sealed display name. Refuses a personal
+     * key slot.
+     */
+open func wrapAvatarKeyForCircle(circleId: String, avatarKeyHex: String, ownerUserId: String, avatarId: String)throws  -> AvatarKeyWrap  {
+    return try  FfiConverterTypeAvatarKeyWrap_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_wrap_avatar_key_for_circle(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(circleId),
+        FfiConverterString.lower(avatarKeyHex),
+        FfiConverterString.lower(ownerUserId),
+        FfiConverterString.lower(avatarId),$0
+    )
+})
+}
+    
+    /**
+     * Wrap a picture's key for its owner, this account, under the personal key
+     * in use and only that. `key_version` is 0.
+     */
+open func wrapAvatarKeyForSelf(avatarKeyHex: String, ownerUserId: String, avatarId: String)throws  -> AvatarKeyWrap  {
+    return try  FfiConverterTypeAvatarKeyWrap_lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_cryptomanager_wrap_avatar_key_for_self(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(avatarKeyHex),
+        FfiConverterString.lower(ownerUserId),
+        FfiConverterString.lower(avatarId),$0
     )
 })
 }
@@ -9667,6 +10730,12 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
     func cachedTileCount()  -> UInt32
     
     /**
+     * The town lists' version in the manifest, empty without one: what
+     * `CityIndex::follow_lists_version` takes.
+     */
+    func citiesVersion()  -> String
+    
+    /**
      * Clear every cached tile: the address tiles (`tile_*`), the enriched POI
      * tiles (`poi_*`) and the per-city addr+POI shards under `addr/`, from
      * both the in-memory maps and disk.
@@ -9695,6 +10764,15 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
     func ensureTileForCoordsLoaded(lat: Double, lng: Double) throws  -> Bool
     
     /**
+     * `ensure_tile_for_coords_loaded`, downloading no part larger than
+     * `max_bytes`: for a search on mobile data, which looks at the area on the
+     * map only when that costs little. A compact cell (`set_compact_files`) is
+     * far smaller than its file, so most fit. False, with nothing loaded, when
+     * the address part does not fit; the places part is loaded when it fits.
+     */
+    func ensureTileForCoordsLoadedWithin(lat: Double, lng: Double, maxBytes: UInt32) throws  -> Bool
+    
+    /**
      * Download + load a single tile by its manifest tile ID. Public
      * counterpart of the private `ensure_tile_loaded`, used by the
      * city-shard surgical path: the shard returns exact tile IDs that
@@ -9702,6 +10780,23 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
      * Returns true if the tile is loaded into memory after the call.
      */
     func ensureTileLoadedById(tileId: String) throws  -> Bool
+    
+    /**
+     * Download and load several tiles by manifest id, each with its POI tile, up
+     * to four at a time: what a town's search needs at once (its index tiles, a
+     * shard's tiles). Ids the manifest doesn't hold are soft misses, as in
+     * `ensure_tile_loaded_by_id`, and an id given twice is loaded once. How many
+     * are loaded after the call.
+     */
+    func ensureTilesLoadedByIds(tileIds: [String]) throws  -> UInt32
+    
+    /**
+     * `ensure_tiles_loaded_by_ids`, downloading no part larger than `max_bytes`:
+     * the cells the name index names, for a search on mobile data (as
+     * `ensure_tile_for_coords_loaded_within` for the area on the map). How many
+     * address tiles are loaded after the call.
+     */
+    func ensureTilesLoadedByIdsWithin(tileIds: [String], maxBytes: UInt32) throws  -> UInt32
     
     /**
      * Fetch the tile manifest from CDN. Call this once at startup.
@@ -9720,19 +10815,20 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
     func forward(query: String, limit: UInt32)  -> [GeocodingResult]
     
     /**
-     * Forward search that knows where the user is looking.
-     *
-     * The focus point is used to ORDER the per-tile SQL by distance.
-     * Without it the tile query returns rowid order, so `limit` takes an
-     * ARBITRARY slice of the matches and the caller's viewport clamp then
-     * discards whatever of that slice is off-screen: "starbucks" from
-     * Modesto can return a town in Minnesota because none of the fetched
-     * rows were the 36 branches nearby.
-     *
-     * With an ordering, the nearest rows arrive first, so `limit` keeps
-     * the nearest matches.
+     * Forward search that knows where the user is looking: every loaded tile,
+     * the nearest matches first when there is a focus point. What the words
+     * match is `tile_search`'s: each in one of its written forms ("n" for North,
+     * "st" for Street, "ss" for ß), a house number whole, a postcode as one.
      */
     func forwardNear(query: String, limit: UInt32, focusLat: Double?, focusLng: Double?)  -> [GeocodingResult]
+    
+    /**
+     * `forward_near` over the tiles of `cells` only (tile ids at any precision:
+     * a tile is searched when its id and a cell's begin alike): what a town's
+     * search needs, without the rest of what is loaded. A typo is looked for
+     * when nothing in those cells matches, whatever matches elsewhere.
+     */
+    func forwardNearIn(query: String, limit: UInt32, focusLat: Double?, focusLng: Double?, cells: [String])  -> [GeocodingResult]
     
     /**
      * Check if the manifest is loaded
@@ -9742,9 +10838,9 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
     /**
      * Per-city addr+POI shard lookup, the same shape the web client uses:
      * fetches the shard (`<base_url>/addr/<geoname_id>.sqlite.zst`) on first
-     * use, disk-caches it, then queries token-AND'd LIKE against
-     * `addr_index(street_norm, tile_id)` and `poi_index(poi_norm,
-     * tile_id)`. Returns the deduplicated tile IDs that contain the
+     * use, disk-caches it, then asks it for the words
+     * (`tile_search::shard_tiles`: `addr_index(street_norm, tile_id)` and
+     * `poi_index(poi_norm, tile_id)`). Returns the deduplicated tile IDs that contain the
      * term, or empty vec on:
      * - empty term
      * - shard missing on CDN (404: small cities w/o OA coverage)
@@ -9754,6 +10850,27 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
      * neighbors-load path.
      */
     func lookupCityShardTiles(geonameId: Int64, term: String)  -> [String]
+    
+    /**
+     * The cells to load and search for `query`, best first (at most `limit`): those the
+     * worldwide name index names for what was typed ("zuni cafe", "1 infinite loop",
+     * "94133"), the cells holding more of its keys first, then the nearer to the focus.
+     * `home_country`: the person's ISO alpha-2 country, for a postcode. Empty while the index
+     * is off, could not be read, was built from other files than this geocoder's manifest
+     * names, or holds none of it. Reads at most a pack header (8 KB, kept) and a chunk (a few
+     * KB) per key.
+     */
+    func nameIndexCells(query: String, focusLat: Double?, focusLng: Double?, homeCountry: String?, limit: UInt32)  -> [String]
+    
+    /**
+     * A postcode searched for alone ("94133", "sw1a 2aa"), placed from the open cells `cells`
+     * (the name index's, loaded): the middle of the addresses that carry it, in the town most
+     * of them are in. The typed and the written postcode are compared without spaces, dashes
+     * or capitals. None when no open cell holds it. The row's `text` and `name` are the
+     * postcode as written and its `postcode` is empty, so that a client's locality line
+     * ("San Francisco, CA") does not repeat it; its `result_type` is "postcode".
+     */
+    func postcodeArea(postcode: String, cells: [String])  -> GeocodingResult?
     
     /**
      * Open every disk-cached tile into memory so the very first forward
@@ -9767,6 +10884,18 @@ public protocol TileGeocoderProtocol: AnyObject, Sendable {
      * Automatically downloads required tiles on demand.
      */
     func reverse(lat: Double, lng: Double)  -> GeocodingResult?
+    
+    /**
+     * Take area and place files as compact cells where they can be had (smaller
+     * downloads, the same files on disk), or not. Off by default.
+     */
+    func setCompactFiles(enabled: Bool) 
+    
+    /**
+     * Ask the worldwide name index for a search that names no town and finds nothing on the
+     * map, or not. Off by default.
+     */
+    func setNameIndex(enabled: Bool) 
     
 }
 /**
@@ -9858,6 +10987,18 @@ open func cachedTileCount() -> UInt32  {
 }
     
     /**
+     * The town lists' version in the manifest, empty without one: what
+     * `CityIndex::follow_lists_version` takes.
+     */
+open func citiesVersion() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_cities_version(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
      * Clear every cached tile: the address tiles (`tile_*`), the enriched POI
      * tiles (`poi_*`) and the per-city addr+POI shards under `addr/`, from
      * both the in-memory maps and disk.
@@ -9907,6 +11048,24 @@ open func ensureTileForCoordsLoaded(lat: Double, lng: Double)throws  -> Bool  {
 }
     
     /**
+     * `ensure_tile_for_coords_loaded`, downloading no part larger than
+     * `max_bytes`: for a search on mobile data, which looks at the area on the
+     * map only when that costs little. A compact cell (`set_compact_files`) is
+     * far smaller than its file, so most fit. False, with nothing loaded, when
+     * the address part does not fit; the places part is loaded when it fits.
+     */
+open func ensureTileForCoordsLoadedWithin(lat: Double, lng: Double, maxBytes: UInt32)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_ensure_tile_for_coords_loaded_within(
+            self.uniffiCloneHandle(),
+        FfiConverterDouble.lower(lat),
+        FfiConverterDouble.lower(lng),
+        FfiConverterUInt32.lower(maxBytes),$0
+    )
+})
+}
+    
+    /**
      * Download + load a single tile by its manifest tile ID. Public
      * counterpart of the private `ensure_tile_loaded`, used by the
      * city-shard surgical path: the shard returns exact tile IDs that
@@ -9918,6 +11077,38 @@ open func ensureTileLoadedById(tileId: String)throws  -> Bool  {
     uniffi_pingolin_mobile_fn_method_tilegeocoder_ensure_tile_loaded_by_id(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(tileId),$0
+    )
+})
+}
+    
+    /**
+     * Download and load several tiles by manifest id, each with its POI tile, up
+     * to four at a time: what a town's search needs at once (its index tiles, a
+     * shard's tiles). Ids the manifest doesn't hold are soft misses, as in
+     * `ensure_tile_loaded_by_id`, and an id given twice is loaded once. How many
+     * are loaded after the call.
+     */
+open func ensureTilesLoadedByIds(tileIds: [String])throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_ensure_tiles_loaded_by_ids(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(tileIds),$0
+    )
+})
+}
+    
+    /**
+     * `ensure_tiles_loaded_by_ids`, downloading no part larger than `max_bytes`:
+     * the cells the name index names, for a search on mobile data (as
+     * `ensure_tile_for_coords_loaded_within` for the area on the map). How many
+     * address tiles are loaded after the call.
+     */
+open func ensureTilesLoadedByIdsWithin(tileIds: [String], maxBytes: UInt32)throws  -> UInt32  {
+    return try  FfiConverterUInt32.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_ensure_tiles_loaded_by_ids_within(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(tileIds),
+        FfiConverterUInt32.lower(maxBytes),$0
     )
 })
 }
@@ -9953,17 +11144,10 @@ open func forward(query: String, limit: UInt32) -> [GeocodingResult]  {
 }
     
     /**
-     * Forward search that knows where the user is looking.
-     *
-     * The focus point is used to ORDER the per-tile SQL by distance.
-     * Without it the tile query returns rowid order, so `limit` takes an
-     * ARBITRARY slice of the matches and the caller's viewport clamp then
-     * discards whatever of that slice is off-screen: "starbucks" from
-     * Modesto can return a town in Minnesota because none of the fetched
-     * rows were the 36 branches nearby.
-     *
-     * With an ordering, the nearest rows arrive first, so `limit` keeps
-     * the nearest matches.
+     * Forward search that knows where the user is looking: every loaded tile,
+     * the nearest matches first when there is a focus point. What the words
+     * match is `tile_search`'s: each in one of its written forms ("n" for North,
+     * "st" for Street, "ss" for ß), a house number whole, a postcode as one.
      */
 open func forwardNear(query: String, limit: UInt32, focusLat: Double?, focusLng: Double?) -> [GeocodingResult]  {
     return try!  FfiConverterSequenceTypeGeocodingResult.lift(try! rustCall() {
@@ -9973,6 +11157,25 @@ open func forwardNear(query: String, limit: UInt32, focusLat: Double?, focusLng:
         FfiConverterUInt32.lower(limit),
         FfiConverterOptionDouble.lower(focusLat),
         FfiConverterOptionDouble.lower(focusLng),$0
+    )
+})
+}
+    
+    /**
+     * `forward_near` over the tiles of `cells` only (tile ids at any precision:
+     * a tile is searched when its id and a cell's begin alike): what a town's
+     * search needs, without the rest of what is loaded. A typo is looked for
+     * when nothing in those cells matches, whatever matches elsewhere.
+     */
+open func forwardNearIn(query: String, limit: UInt32, focusLat: Double?, focusLng: Double?, cells: [String]) -> [GeocodingResult]  {
+    return try!  FfiConverterSequenceTypeGeocodingResult.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_forward_near_in(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),
+        FfiConverterUInt32.lower(limit),
+        FfiConverterOptionDouble.lower(focusLat),
+        FfiConverterOptionDouble.lower(focusLng),
+        FfiConverterSequenceString.lower(cells),$0
     )
 })
 }
@@ -9991,9 +11194,9 @@ open func hasManifest() -> Bool  {
     /**
      * Per-city addr+POI shard lookup, the same shape the web client uses:
      * fetches the shard (`<base_url>/addr/<geoname_id>.sqlite.zst`) on first
-     * use, disk-caches it, then queries token-AND'd LIKE against
-     * `addr_index(street_norm, tile_id)` and `poi_index(poi_norm,
-     * tile_id)`. Returns the deduplicated tile IDs that contain the
+     * use, disk-caches it, then asks it for the words
+     * (`tile_search::shard_tiles`: `addr_index(street_norm, tile_id)` and
+     * `poi_index(poi_norm, tile_id)`). Returns the deduplicated tile IDs that contain the
      * term, or empty vec on:
      * - empty term
      * - shard missing on CDN (404: small cities w/o OA coverage)
@@ -10008,6 +11211,46 @@ open func lookupCityShardTiles(geonameId: Int64, term: String) -> [String]  {
             self.uniffiCloneHandle(),
         FfiConverterInt64.lower(geonameId),
         FfiConverterString.lower(term),$0
+    )
+})
+}
+    
+    /**
+     * The cells to load and search for `query`, best first (at most `limit`): those the
+     * worldwide name index names for what was typed ("zuni cafe", "1 infinite loop",
+     * "94133"), the cells holding more of its keys first, then the nearer to the focus.
+     * `home_country`: the person's ISO alpha-2 country, for a postcode. Empty while the index
+     * is off, could not be read, was built from other files than this geocoder's manifest
+     * names, or holds none of it. Reads at most a pack header (8 KB, kept) and a chunk (a few
+     * KB) per key.
+     */
+open func nameIndexCells(query: String, focusLat: Double?, focusLng: Double?, homeCountry: String?, limit: UInt32) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_name_index_cells(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(query),
+        FfiConverterOptionDouble.lower(focusLat),
+        FfiConverterOptionDouble.lower(focusLng),
+        FfiConverterOptionString.lower(homeCountry),
+        FfiConverterUInt32.lower(limit),$0
+    )
+})
+}
+    
+    /**
+     * A postcode searched for alone ("94133", "sw1a 2aa"), placed from the open cells `cells`
+     * (the name index's, loaded): the middle of the addresses that carry it, in the town most
+     * of them are in. The typed and the written postcode are compared without spaces, dashes
+     * or capitals. None when no open cell holds it. The row's `text` and `name` are the
+     * postcode as written and its `postcode` is empty, so that a client's locality line
+     * ("San Francisco, CA") does not repeat it; its `result_type` is "postcode".
+     */
+open func postcodeArea(postcode: String, cells: [String]) -> GeocodingResult?  {
+    return try!  FfiConverterOptionTypeGeocodingResult.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_postcode_area(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(postcode),
+        FfiConverterSequenceString.lower(cells),$0
     )
 })
 }
@@ -10036,6 +11279,30 @@ open func reverse(lat: Double, lng: Double) -> GeocodingResult?  {
         FfiConverterDouble.lower(lng),$0
     )
 })
+}
+    
+    /**
+     * Take area and place files as compact cells where they can be had (smaller
+     * downloads, the same files on disk), or not. Off by default.
+     */
+open func setCompactFiles(enabled: Bool)  {try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_set_compact_files(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(enabled),$0
+    )
+}
+}
+    
+    /**
+     * Ask the worldwide name index for a search that names no town and finds nothing on the
+     * map, or not. Off by default.
+     */
+open func setNameIndex(enabled: Bool)  {try! rustCall() {
+    uniffi_pingolin_mobile_fn_method_tilegeocoder_set_name_index(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(enabled),$0
+    )
+}
 }
     
 
@@ -10362,6 +11629,152 @@ public func FfiConverterTypeApproximatedLocation_lift(_ buf: RustBuffer) throws 
 #endif
 public func FfiConverterTypeApproximatedLocation_lower(_ value: ApproximatedLocation) -> RustBuffer {
     return FfiConverterTypeApproximatedLocation.lower(value)
+}
+
+
+/**
+ * A profile picture's key, wrapped for a circle's members or for its owner.
+ * Every field is what the server stores; none is secret.
+ */
+public struct AvatarKeyWrap: Equatable, Hashable {
+    /**
+     * The circle key version the wrap is under; 0 for the owner's wrap
+     */
+    public var keyVersion: Int32
+    /**
+     * 24 bytes, random
+     */
+    public var nonce: Data
+    /**
+     * The wrapped 32-byte key with its 16-byte tag: 48 bytes
+     */
+    public var wrapped: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The circle key version the wrap is under; 0 for the owner's wrap
+         */keyVersion: Int32, 
+        /**
+         * 24 bytes, random
+         */nonce: Data, 
+        /**
+         * The wrapped 32-byte key with its 16-byte tag: 48 bytes
+         */wrapped: Data) {
+        self.keyVersion = keyVersion
+        self.nonce = nonce
+        self.wrapped = wrapped
+    }
+
+    
+}
+
+#if compiler(>=6)
+extension AvatarKeyWrap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAvatarKeyWrap: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AvatarKeyWrap {
+        return
+            try AvatarKeyWrap(
+                keyVersion: FfiConverterInt32.read(from: &buf), 
+                nonce: FfiConverterData.read(from: &buf), 
+                wrapped: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AvatarKeyWrap, into buf: inout [UInt8]) {
+        FfiConverterInt32.write(value.keyVersion, into: &buf)
+        FfiConverterData.write(value.nonce, into: &buf)
+        FfiConverterData.write(value.wrapped, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAvatarKeyWrap_lift(_ buf: RustBuffer) throws -> AvatarKeyWrap {
+    return try FfiConverterTypeAvatarKeyWrap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAvatarKeyWrap_lower(_ value: AvatarKeyWrap) -> RustBuffer {
+    return FfiConverterTypeAvatarKeyWrap.lower(value)
+}
+
+
+/**
+ * A profile picture sealed under its own key (`seal_avatar`). Both fields are
+ * what the server stores; neither is secret.
+ */
+public struct AvatarSealed: Equatable, Hashable {
+    /**
+     * 24 bytes, random
+     */
+    public var nonce: Data
+    /**
+     * The picture's ciphertext with its 16-byte tag
+     */
+    public var ciphertext: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * 24 bytes, random
+         */nonce: Data, 
+        /**
+         * The picture's ciphertext with its 16-byte tag
+         */ciphertext: Data) {
+        self.nonce = nonce
+        self.ciphertext = ciphertext
+    }
+
+    
+}
+
+#if compiler(>=6)
+extension AvatarSealed: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAvatarSealed: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AvatarSealed {
+        return
+            try AvatarSealed(
+                nonce: FfiConverterData.read(from: &buf), 
+                ciphertext: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AvatarSealed, into buf: inout [UInt8]) {
+        FfiConverterData.write(value.nonce, into: &buf)
+        FfiConverterData.write(value.ciphertext, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAvatarSealed_lift(_ buf: RustBuffer) throws -> AvatarSealed {
+    return try FfiConverterTypeAvatarSealed.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAvatarSealed_lower(_ value: AvatarSealed) -> RustBuffer {
+    return FfiConverterTypeAvatarSealed.lower(value)
 }
 
 
@@ -11082,6 +12495,81 @@ public func FfiConverterTypeCircleHead_lower(_ value: CircleHead) -> RustBuffer 
 
 
 /**
+ * A recovered pre-reset private key, sealed for this app by the account portal.
+ *
+ * Both fields are base64 exactly as `GET /api/v1/auth/previous-identities`
+ * returns them in `app_sealed_private_key`.
+ * A circle key sealed to a member's X-Wing key and this account's signature over the seal
+ * (post-quantum writer, `seal_circle_key_for_member`), both hex, for a request's `pq_wrap`
+ * and `pq_wrap_signature` beside the classical wrap. Public values: nothing here is secret.
+ */
+public struct CircleKeySeal: Equatable, Hashable {
+    public var pqWrapHex: String
+    public var pqWrapSignatureHex: String
+    /**
+     * Post-quantum signatures: the signature's ML-DSA half, by this account's
+     * ML-DSA key over the same digest, for the request's `pq_wrap_signature_mldsa`. None when
+     * the key could not be derived.
+     */
+    public var pqWrapSignatureMldsaHex: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(pqWrapHex: String, pqWrapSignatureHex: String, 
+        /**
+         * Post-quantum signatures: the signature's ML-DSA half, by this account's
+         * ML-DSA key over the same digest, for the request's `pq_wrap_signature_mldsa`. None when
+         * the key could not be derived.
+         */pqWrapSignatureMldsaHex: String? = nil) {
+        self.pqWrapHex = pqWrapHex
+        self.pqWrapSignatureHex = pqWrapSignatureHex
+        self.pqWrapSignatureMldsaHex = pqWrapSignatureMldsaHex
+    }
+
+    
+}
+
+#if compiler(>=6)
+extension CircleKeySeal: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCircleKeySeal: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CircleKeySeal {
+        return
+            try CircleKeySeal(
+                pqWrapHex: FfiConverterString.read(from: &buf), 
+                pqWrapSignatureHex: FfiConverterString.read(from: &buf), 
+                pqWrapSignatureMldsaHex: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CircleKeySeal, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.pqWrapHex, into: &buf)
+        FfiConverterString.write(value.pqWrapSignatureHex, into: &buf)
+        FfiConverterOptionString.write(value.pqWrapSignatureMldsaHex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCircleKeySeal_lift(_ buf: RustBuffer) throws -> CircleKeySeal {
+    return try FfiConverterTypeCircleKeySeal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCircleKeySeal_lower(_ value: CircleKeySeal) -> RustBuffer {
+    return FfiConverterTypeCircleKeySeal.lower(value)
+}
+
+
+/**
  * Per-circle sharing settings
  */
 public struct CircleSharingSettings: Equatable, Hashable {
@@ -11206,6 +12694,48 @@ public struct CityResult: Equatable, Hashable {
      * anyway and go straight to the tile_ids fallback.
      */
     public var hasShard: Bool
+    /**
+     * The town is called what was typed, in its own language, in English or in
+     * one of the person's ("München" for Munich). `CityIndex::search_ranked`
+     * sets it. The default is for constructors in app code only.
+     */
+    public var called: Bool
+    /**
+     * Where the town stands in the order (`TownOrder::score`): its size against
+     * its distance and the person's own country, less what its match costs. For
+     * a town called what was typed, 1 is a town of as many people as it is
+     * kilometres away at home, or ten times as many abroad. Set by
+     * `CityIndex::search_ranked`, 0 elsewhere.
+     */
+    public var score: Double
+    /**
+     * How its names match what was typed (`TownOrder::rank`): 0 it is called
+     * that, 1 it is called the first words of it, 2 a name of it begins with it
+     * or another of its names is it ("nyc"), 3 its own name holds the first word,
+     * 4 anything else. Set by `CityIndex::search_ranked`.
+     */
+    public var matchRank: UInt32
+    /**
+     * Where the town stands without what its match costs: its size against its
+     * distance and the person's own country, `score` at rank 0. 1 is a town of as
+     * many people as it is kilometres away at home, or ten times as many abroad.
+     * Set by `CityIndex::search_ranked`, 0 elsewhere.
+     */
+    public var standing: Double
+    /**
+     * The name of the region `admin1` stands for: "England" for ENG, "Leinster"
+     * for L, "Bavaria" for 02. From the list's `regions` table; empty where the
+     * list has none (lists made before the table existed) or the region has no name.
+     * Set by `CityIndex::search` and `CityIndex::search_ranked`.
+     */
+    public var admin1Name: String
+    /**
+     * What a well-known place is, as its list says ("transport,transport:public,
+     * transport:station,transport:rail", "entertainment,recreation"): a station is
+     * named after a place, and is not it. Set by `CityIndex::search_landmarks`;
+     * empty for a town, and in a list without the column.
+     */
+    public var category: String
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -11228,7 +12758,43 @@ public struct CityResult: Equatable, Hashable {
          * (`addr/<geoname_id>.sqlite.zst`). Lets the smart-fallback skip
          * the shard-fetch round-trip for cities that wouldn't have one
          * anyway and go straight to the tile_ids fallback.
-         */hasShard: Bool) {
+         */hasShard: Bool, 
+        /**
+         * The town is called what was typed, in its own language, in English or in
+         * one of the person's ("München" for Munich). `CityIndex::search_ranked`
+         * sets it. The default is for constructors in app code only.
+         */called: Bool = false, 
+        /**
+         * Where the town stands in the order (`TownOrder::score`): its size against
+         * its distance and the person's own country, less what its match costs. For
+         * a town called what was typed, 1 is a town of as many people as it is
+         * kilometres away at home, or ten times as many abroad. Set by
+         * `CityIndex::search_ranked`, 0 elsewhere.
+         */score: Double = Double(0.0), 
+        /**
+         * How its names match what was typed (`TownOrder::rank`): 0 it is called
+         * that, 1 it is called the first words of it, 2 a name of it begins with it
+         * or another of its names is it ("nyc"), 3 its own name holds the first word,
+         * 4 anything else. Set by `CityIndex::search_ranked`.
+         */matchRank: UInt32 = UInt32(4), 
+        /**
+         * Where the town stands without what its match costs: its size against its
+         * distance and the person's own country, `score` at rank 0. 1 is a town of as
+         * many people as it is kilometres away at home, or ten times as many abroad.
+         * Set by `CityIndex::search_ranked`, 0 elsewhere.
+         */standing: Double = Double(0.0), 
+        /**
+         * The name of the region `admin1` stands for: "England" for ENG, "Leinster"
+         * for L, "Bavaria" for 02. From the list's `regions` table; empty where the
+         * list has none (lists made before the table existed) or the region has no name.
+         * Set by `CityIndex::search` and `CityIndex::search_ranked`.
+         */admin1Name: String = "", 
+        /**
+         * What a well-known place is, as its list says ("transport,transport:public,
+         * transport:station,transport:rail", "entertainment,recreation"): a station is
+         * named after a place, and is not it. Set by `CityIndex::search_landmarks`;
+         * empty for a town, and in a list without the column.
+         */category: String = "") {
         self.geonameId = geonameId
         self.name = name
         self.asciiName = asciiName
@@ -11240,6 +12806,12 @@ public struct CityResult: Equatable, Hashable {
         self.tileId = tileId
         self.tileIds = tileIds
         self.hasShard = hasShard
+        self.called = called
+        self.score = score
+        self.matchRank = matchRank
+        self.standing = standing
+        self.admin1Name = admin1Name
+        self.category = category
     }
 
     
@@ -11266,7 +12838,13 @@ public struct FfiConverterTypeCityResult: FfiConverterRustBuffer {
                 lng: FfiConverterDouble.read(from: &buf), 
                 tileId: FfiConverterString.read(from: &buf), 
                 tileIds: FfiConverterSequenceString.read(from: &buf), 
-                hasShard: FfiConverterBool.read(from: &buf)
+                hasShard: FfiConverterBool.read(from: &buf), 
+                called: FfiConverterBool.read(from: &buf), 
+                score: FfiConverterDouble.read(from: &buf), 
+                matchRank: FfiConverterUInt32.read(from: &buf), 
+                standing: FfiConverterDouble.read(from: &buf), 
+                admin1Name: FfiConverterString.read(from: &buf), 
+                category: FfiConverterString.read(from: &buf)
         )
     }
 
@@ -11282,6 +12860,12 @@ public struct FfiConverterTypeCityResult: FfiConverterRustBuffer {
         FfiConverterString.write(value.tileId, into: &buf)
         FfiConverterSequenceString.write(value.tileIds, into: &buf)
         FfiConverterBool.write(value.hasShard, into: &buf)
+        FfiConverterBool.write(value.called, into: &buf)
+        FfiConverterDouble.write(value.score, into: &buf)
+        FfiConverterUInt32.write(value.matchRank, into: &buf)
+        FfiConverterDouble.write(value.standing, into: &buf)
+        FfiConverterString.write(value.admin1Name, into: &buf)
+        FfiConverterString.write(value.category, into: &buf)
     }
 }
 
@@ -11298,6 +12882,115 @@ public func FfiConverterTypeCityResult_lift(_ buf: RustBuffer) throws -> CityRes
 #endif
 public func FfiConverterTypeCityResult_lower(_ value: CityResult) -> RustBuffer {
     return FfiConverterTypeCityResult.lower(value)
+}
+
+
+/**
+ * What a town search knows of the person searching.
+ */
+public struct CitySearchOptions: Equatable, Hashable {
+    /**
+     * What they look at (the map's centre), else where they are. Null: nowhere.
+     */
+    public var focusLat: Double?
+    public var focusLng: Double?
+    /**
+     * The device's region, as "DE".
+     */
+    public var homeCountry: String?
+    /**
+     * The languages they use, as "de" or "pt-BR". A town's names in these are
+     * its names; English ones are for everyone.
+     */
+    public var languages: [String]
+    /**
+     * The text is being typed, so its last word may be unfinished. False for a
+     * town taken out of an address.
+     */
+    public var typing: Bool
+    /**
+     * Also the towns nearly called what was typed (a misspelling), when no town
+     * is called anything like it. False while a list still to be fetched may
+     * hold the town: the misspelling of another, found first, would hide it.
+     */
+    public var nearly: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What they look at (the map's centre), else where they are. Null: nowhere.
+         */focusLat: Double?, focusLng: Double?, 
+        /**
+         * The device's region, as "DE".
+         */homeCountry: String?, 
+        /**
+         * The languages they use, as "de" or "pt-BR". A town's names in these are
+         * its names; English ones are for everyone.
+         */languages: [String], 
+        /**
+         * The text is being typed, so its last word may be unfinished. False for a
+         * town taken out of an address.
+         */typing: Bool, 
+        /**
+         * Also the towns nearly called what was typed (a misspelling), when no town
+         * is called anything like it. False while a list still to be fetched may
+         * hold the town: the misspelling of another, found first, would hide it.
+         */nearly: Bool = true) {
+        self.focusLat = focusLat
+        self.focusLng = focusLng
+        self.homeCountry = homeCountry
+        self.languages = languages
+        self.typing = typing
+        self.nearly = nearly
+    }
+
+    
+}
+
+#if compiler(>=6)
+extension CitySearchOptions: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeCitySearchOptions: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> CitySearchOptions {
+        return
+            try CitySearchOptions(
+                focusLat: FfiConverterOptionDouble.read(from: &buf), 
+                focusLng: FfiConverterOptionDouble.read(from: &buf), 
+                homeCountry: FfiConverterOptionString.read(from: &buf), 
+                languages: FfiConverterSequenceString.read(from: &buf), 
+                typing: FfiConverterBool.read(from: &buf), 
+                nearly: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: CitySearchOptions, into buf: inout [UInt8]) {
+        FfiConverterOptionDouble.write(value.focusLat, into: &buf)
+        FfiConverterOptionDouble.write(value.focusLng, into: &buf)
+        FfiConverterOptionString.write(value.homeCountry, into: &buf)
+        FfiConverterSequenceString.write(value.languages, into: &buf)
+        FfiConverterBool.write(value.typing, into: &buf)
+        FfiConverterBool.write(value.nearly, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCitySearchOptions_lift(_ buf: RustBuffer) throws -> CitySearchOptions {
+    return try FfiConverterTypeCitySearchOptions.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeCitySearchOptions_lower(_ value: CitySearchOptions) -> RustBuffer {
+    return FfiConverterTypeCitySearchOptions.lower(value)
 }
 
 
@@ -12134,12 +13827,20 @@ public func FfiConverterTypeGeocodingResult_lower(_ value: GeocodingResult) -> R
 public struct HeldStatement: Equatable, Hashable {
     public var statementHex: String
     public var signatureHex: String
+    /**
+     * The signature's ML-DSA half, hex, as served; None from a signer that made none.
+     */
+    public var signatureMldsaHex: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(statementHex: String, signatureHex: String) {
+    public init(statementHex: String, signatureHex: String, 
+        /**
+         * The signature's ML-DSA half, hex, as served; None from a signer that made none.
+         */signatureMldsaHex: String? = nil) {
         self.statementHex = statementHex
         self.signatureHex = signatureHex
+        self.signatureMldsaHex = signatureMldsaHex
     }
 
     
@@ -12157,13 +13858,15 @@ public struct FfiConverterTypeHeldStatement: FfiConverterRustBuffer {
         return
             try HeldStatement(
                 statementHex: FfiConverterString.read(from: &buf), 
-                signatureHex: FfiConverterString.read(from: &buf)
+                signatureHex: FfiConverterString.read(from: &buf), 
+                signatureMldsaHex: FfiConverterOptionString.read(from: &buf)
         )
     }
 
     public static func write(_ value: HeldStatement, into buf: inout [UInt8]) {
         FfiConverterString.write(value.statementHex, into: &buf)
         FfiConverterString.write(value.signatureHex, into: &buf)
+        FfiConverterOptionString.write(value.signatureMldsaHex, into: &buf)
     }
 }
 
@@ -12547,6 +14250,62 @@ public func FfiConverterTypeKdfParams_lift(_ buf: RustBuffer) throws -> KdfParam
 #endif
 public func FfiConverterTypeKdfParams_lower(_ value: KdfParams) -> RustBuffer {
     return FfiConverterTypeKdfParams.lower(value)
+}
+
+
+/**
+ * The body of `PUT /api/v1/auth/kem-key`: the account's X-Wing public key and
+ * its signature by the account's signing key, base64 (STANDARD) both.
+ */
+public struct KemKeyPublication: Equatable, Hashable {
+    public var kemPublicKey: String
+    public var kemKeySignature: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(kemPublicKey: String, kemKeySignature: String) {
+        self.kemPublicKey = kemPublicKey
+        self.kemKeySignature = kemKeySignature
+    }
+
+    
+}
+
+#if compiler(>=6)
+extension KemKeyPublication: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeKemKeyPublication: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> KemKeyPublication {
+        return
+            try KemKeyPublication(
+                kemPublicKey: FfiConverterString.read(from: &buf), 
+                kemKeySignature: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: KemKeyPublication, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.kemPublicKey, into: &buf)
+        FfiConverterString.write(value.kemKeySignature, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKemKeyPublication_lift(_ buf: RustBuffer) throws -> KemKeyPublication {
+    return try FfiConverterTypeKemKeyPublication.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeKemKeyPublication_lower(_ value: KemKeyPublication) -> RustBuffer {
+    return FfiConverterTypeKemKeyPublication.lower(value)
 }
 
 
@@ -12976,13 +14735,26 @@ public struct Location: Equatable, Hashable {
      */
     public var batteryLevel: UInt8?
     public var isCharging: Bool?
+    /**
+     * `Some(true)` on a fix its sender moved to the center of one of its privacy zones. A reader
+     * lets such a fix change no place state (no arrival, no departure), whatever the place's size.
+     * `None` on every other fix, on rows from older senders, and on places. It is written only
+     * once `ZONE_LOCKED_WRITE_ENABLED` (location_codec.rs) is on; until then encoding drops it.
+     */
+    public var zoneLocked: Bool?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(latitude: Double, longitude: Double, altitude: Double?, speed: Double?, heading: Double?, accuracy: Double?, timestamp: Int64, 
         /**
          * Battery level as percentage (0-100), provided by platform
-         */batteryLevel: UInt8?, isCharging: Bool?) {
+         */batteryLevel: UInt8?, isCharging: Bool?, 
+        /**
+         * `Some(true)` on a fix its sender moved to the center of one of its privacy zones. A reader
+         * lets such a fix change no place state (no arrival, no departure), whatever the place's size.
+         * `None` on every other fix, on rows from older senders, and on places. It is written only
+         * once `ZONE_LOCKED_WRITE_ENABLED` (location_codec.rs) is on; until then encoding drops it.
+         */zoneLocked: Bool? = nil) {
         self.latitude = latitude
         self.longitude = longitude
         self.altitude = altitude
@@ -12992,6 +14764,7 @@ public struct Location: Equatable, Hashable {
         self.timestamp = timestamp
         self.batteryLevel = batteryLevel
         self.isCharging = isCharging
+        self.zoneLocked = zoneLocked
     }
 
     
@@ -13016,7 +14789,8 @@ public struct FfiConverterTypeLocation: FfiConverterRustBuffer {
                 accuracy: FfiConverterOptionDouble.read(from: &buf), 
                 timestamp: FfiConverterInt64.read(from: &buf), 
                 batteryLevel: FfiConverterOptionUInt8.read(from: &buf), 
-                isCharging: FfiConverterOptionBool.read(from: &buf)
+                isCharging: FfiConverterOptionBool.read(from: &buf), 
+                zoneLocked: FfiConverterOptionBool.read(from: &buf)
         )
     }
 
@@ -13030,6 +14804,7 @@ public struct FfiConverterTypeLocation: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.timestamp, into: &buf)
         FfiConverterOptionUInt8.write(value.batteryLevel, into: &buf)
         FfiConverterOptionBool.write(value.isCharging, into: &buf)
+        FfiConverterOptionBool.write(value.zoneLocked, into: &buf)
     }
 }
 
@@ -13590,6 +15365,68 @@ public func FfiConverterTypeMembershipStatement_lower(_ value: MembershipStateme
 
 
 /**
+ * The body of `PUT /api/v1/auth/mldsa-key` (post-quantum signatures):
+ * the account's ML-DSA-65 public key and the account statement's two
+ * signatures, by the account's signing key (Ed25519) and by the ML-DSA key,
+ * base64 (STANDARD) all three.
+ */
+public struct MlDsaKeyPublication: Equatable, Hashable {
+    public var mldsaPublicKey: String
+    public var pqKeysSignature: String
+    public var pqKeysMldsaSignature: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(mldsaPublicKey: String, pqKeysSignature: String, pqKeysMldsaSignature: String) {
+        self.mldsaPublicKey = mldsaPublicKey
+        self.pqKeysSignature = pqKeysSignature
+        self.pqKeysMldsaSignature = pqKeysMldsaSignature
+    }
+
+    
+}
+
+#if compiler(>=6)
+extension MlDsaKeyPublication: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlDsaKeyPublication: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlDsaKeyPublication {
+        return
+            try MlDsaKeyPublication(
+                mldsaPublicKey: FfiConverterString.read(from: &buf), 
+                pqKeysSignature: FfiConverterString.read(from: &buf), 
+                pqKeysMldsaSignature: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: MlDsaKeyPublication, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.mldsaPublicKey, into: &buf)
+        FfiConverterString.write(value.pqKeysSignature, into: &buf)
+        FfiConverterString.write(value.pqKeysMldsaSignature, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlDsaKeyPublication_lift(_ buf: RustBuffer) throws -> MlDsaKeyPublication {
+    return try FfiConverterTypeMlDsaKeyPublication.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlDsaKeyPublication_lower(_ value: MlDsaKeyPublication) -> RustBuffer {
+    return FfiConverterTypeMlDsaKeyPublication.lower(value)
+}
+
+
+/**
  * Static OAuth 2.0 configuration for a provider. The client looks up
  * the actual `client_id` at runtime via `client_id_env_key` so it can
  * differ between dev / staging / prod builds without changing this
@@ -13822,6 +15659,21 @@ public struct PinRecord: Equatable, Hashable {
      * Unix timestamp (seconds) of the last user-approved key change, if any.
      */
     public var userApprovedChangeAt: Int64?
+    /**
+     * Hex-encoded ML-DSA-65 public key (3904 chars / 1952 bytes), pinned beside the two
+     * classical keys once the member's account statement verified under the pinned signing key
+     * (post-quantum signatures). None until then, and again after an approved classical key
+     * change: the new identity's key is pinned from its own statement. Absent in stores written
+     * before it, and dropped by builds that predate it.
+     */
+    public var mldsaPubkeyHex: String?
+    /**
+     * Hex-encoded X-Wing public key (2432 chars / 1216 bytes) that the same account statement
+     * named, which both its halves vouch for (the account's key statements): pinned and
+     * cleared with `mldsa_pubkey_hex`. A seal goes only to this key once it is pinned; the
+     * member's KEM statement (Ed25519 alone) vouches for a key only while none is.
+     */
+    public var kemPubkeyHex: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13840,12 +15692,27 @@ public struct PinRecord: Equatable, Hashable {
          */lastVerifiedAt: Int64, 
         /**
          * Unix timestamp (seconds) of the last user-approved key change, if any.
-         */userApprovedChangeAt: Int64?) {
+         */userApprovedChangeAt: Int64?, 
+        /**
+         * Hex-encoded ML-DSA-65 public key (3904 chars / 1952 bytes), pinned beside the two
+         * classical keys once the member's account statement verified under the pinned signing key
+         * (post-quantum signatures). None until then, and again after an approved classical key
+         * change: the new identity's key is pinned from its own statement. Absent in stores written
+         * before it, and dropped by builds that predate it.
+         */mldsaPubkeyHex: String? = nil, 
+        /**
+         * Hex-encoded X-Wing public key (2432 chars / 1216 bytes) that the same account statement
+         * named, which both its halves vouch for (the account's key statements): pinned and
+         * cleared with `mldsa_pubkey_hex`. A seal goes only to this key once it is pinned; the
+         * member's KEM statement (Ed25519 alone) vouches for a key only while none is.
+         */kemPubkeyHex: String? = nil) {
         self.sharingPubkeyHex = sharingPubkeyHex
         self.signingPubkeyHex = signingPubkeyHex
         self.firstPinnedAt = firstPinnedAt
         self.lastVerifiedAt = lastVerifiedAt
         self.userApprovedChangeAt = userApprovedChangeAt
+        self.mldsaPubkeyHex = mldsaPubkeyHex
+        self.kemPubkeyHex = kemPubkeyHex
     }
 
     
@@ -13866,7 +15733,9 @@ public struct FfiConverterTypePinRecord: FfiConverterRustBuffer {
                 signingPubkeyHex: FfiConverterString.read(from: &buf), 
                 firstPinnedAt: FfiConverterInt64.read(from: &buf), 
                 lastVerifiedAt: FfiConverterInt64.read(from: &buf), 
-                userApprovedChangeAt: FfiConverterOptionInt64.read(from: &buf)
+                userApprovedChangeAt: FfiConverterOptionInt64.read(from: &buf), 
+                mldsaPubkeyHex: FfiConverterOptionString.read(from: &buf), 
+                kemPubkeyHex: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -13876,6 +15745,8 @@ public struct FfiConverterTypePinRecord: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.firstPinnedAt, into: &buf)
         FfiConverterInt64.write(value.lastVerifiedAt, into: &buf)
         FfiConverterOptionInt64.write(value.userApprovedChangeAt, into: &buf)
+        FfiConverterOptionString.write(value.mldsaPubkeyHex, into: &buf)
+        FfiConverterOptionString.write(value.kemPubkeyHex, into: &buf)
     }
 }
 
@@ -14447,6 +16318,18 @@ public struct PublishablePersonalKey: Equatable, Hashable {
      * The account's pseudonym under exactly this key.
      */
     public var userPseudonym: String
+    /**
+     * Post-quantum: the same key sealed to this account's own X-Wing key under
+     * `pingolin.personal_key_copy.xwing.v1`, and the account's signature over the seal (hex),
+     * to publish beside the wrap as `pq_wrap` / `pq_wrap_signature`. None without the root.
+     */
+    public var pqWrapHex: String?
+    public var pqWrapSignatureHex: String?
+    /**
+     * Post-quantum signatures: that signature's ML-DSA half, by the account's
+     * ML-DSA key over the same digest, to publish as `pq_wrap_signature_mldsa`. None without one.
+     */
+    public var pqWrapSignatureMldsaHex: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14465,12 +16348,24 @@ public struct PublishablePersonalKey: Equatable, Hashable {
          */wrapSignature: String, 
         /**
          * The account's pseudonym under exactly this key.
-         */userPseudonym: String) {
+         */userPseudonym: String, 
+        /**
+         * Post-quantum: the same key sealed to this account's own X-Wing key under
+         * `pingolin.personal_key_copy.xwing.v1`, and the account's signature over the seal (hex),
+         * to publish beside the wrap as `pq_wrap` / `pq_wrap_signature`. None without the root.
+         */pqWrapHex: String? = nil, pqWrapSignatureHex: String? = nil, 
+        /**
+         * Post-quantum signatures: that signature's ML-DSA half, by the account's
+         * ML-DSA key over the same digest, to publish as `pq_wrap_signature_mldsa`. None without one.
+         */pqWrapSignatureMldsaHex: String? = nil) {
         self.encryptedKey = encryptedKey
         self.ephemeralPublicKey = ephemeralPublicKey
         self.keyVersion = keyVersion
         self.wrapSignature = wrapSignature
         self.userPseudonym = userPseudonym
+        self.pqWrapHex = pqWrapHex
+        self.pqWrapSignatureHex = pqWrapSignatureHex
+        self.pqWrapSignatureMldsaHex = pqWrapSignatureMldsaHex
     }
 
     
@@ -14491,7 +16386,10 @@ public struct FfiConverterTypePublishablePersonalKey: FfiConverterRustBuffer {
                 ephemeralPublicKey: FfiConverterString.read(from: &buf), 
                 keyVersion: FfiConverterInt32.read(from: &buf), 
                 wrapSignature: FfiConverterString.read(from: &buf), 
-                userPseudonym: FfiConverterString.read(from: &buf)
+                userPseudonym: FfiConverterString.read(from: &buf), 
+                pqWrapHex: FfiConverterOptionString.read(from: &buf), 
+                pqWrapSignatureHex: FfiConverterOptionString.read(from: &buf), 
+                pqWrapSignatureMldsaHex: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -14501,6 +16399,9 @@ public struct FfiConverterTypePublishablePersonalKey: FfiConverterRustBuffer {
         FfiConverterInt32.write(value.keyVersion, into: &buf)
         FfiConverterString.write(value.wrapSignature, into: &buf)
         FfiConverterString.write(value.userPseudonym, into: &buf)
+        FfiConverterOptionString.write(value.pqWrapHex, into: &buf)
+        FfiConverterOptionString.write(value.pqWrapSignatureHex, into: &buf)
+        FfiConverterOptionString.write(value.pqWrapSignatureMldsaHex, into: &buf)
     }
 }
 
@@ -15168,12 +17069,6 @@ public func FfiConverterTypeSdkConfig_lower(_ value: SdkConfig) -> RustBuffer {
 }
 
 
-/**
- * A recovered pre-reset private key, sealed for this app by the account portal.
- *
- * Both fields are base64 exactly as `GET /api/v1/auth/previous-identities`
- * returns them in `app_sealed_private_key`.
- */
 public struct SealedPreviousIdentity: Equatable, Hashable {
     public var nonce: String
     public var ciphertext: String
@@ -15445,12 +17340,22 @@ public func FfiConverterTypeSignWrapParams_lower(_ value: SignWrapParams) -> Rus
 public struct SignedCircleHead: Equatable, Hashable {
     public var headHex: String
     public var signatureHex: String
+    /**
+     * Post-quantum signatures: the signature's ML-DSA half, hex, as served or as
+     * this device signed it; None from a signer that made none.
+     */
+    public var signatureMldsaHex: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(headHex: String, signatureHex: String) {
+    public init(headHex: String, signatureHex: String, 
+        /**
+         * Post-quantum signatures: the signature's ML-DSA half, hex, as served or as
+         * this device signed it; None from a signer that made none.
+         */signatureMldsaHex: String? = nil) {
         self.headHex = headHex
         self.signatureHex = signatureHex
+        self.signatureMldsaHex = signatureMldsaHex
     }
 
     
@@ -15468,13 +17373,15 @@ public struct FfiConverterTypeSignedCircleHead: FfiConverterRustBuffer {
         return
             try SignedCircleHead(
                 headHex: FfiConverterString.read(from: &buf), 
-                signatureHex: FfiConverterString.read(from: &buf)
+                signatureHex: FfiConverterString.read(from: &buf), 
+                signatureMldsaHex: FfiConverterOptionString.read(from: &buf)
         )
     }
 
     public static func write(_ value: SignedCircleHead, into buf: inout [UInt8]) {
         FfiConverterString.write(value.headHex, into: &buf)
         FfiConverterString.write(value.signatureHex, into: &buf)
+        FfiConverterOptionString.write(value.signatureMldsaHex, into: &buf)
     }
 }
 
@@ -15508,6 +17415,12 @@ public struct SignedMembershipStatement: Equatable, Hashable {
      */
     public var signatureHex: String
     public var statement: MembershipStatement
+    /**
+     * Post-quantum signatures: the ML-DSA half of the signature (3309 bytes),
+     * hex, by this account's ML-DSA key over the same digest; None without the root. Sent as the
+     * request's `statement_signature_mldsa`.
+     */
+    public var signatureMldsaHex: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -15517,10 +17430,16 @@ public struct SignedMembershipStatement: Equatable, Hashable {
          */statementHex: String, 
         /**
          * Ed25519 signature (64 bytes), hex.
-         */signatureHex: String, statement: MembershipStatement) {
+         */signatureHex: String, statement: MembershipStatement, 
+        /**
+         * Post-quantum signatures: the ML-DSA half of the signature (3309 bytes),
+         * hex, by this account's ML-DSA key over the same digest; None without the root. Sent as the
+         * request's `statement_signature_mldsa`.
+         */signatureMldsaHex: String? = nil) {
         self.statementHex = statementHex
         self.signatureHex = signatureHex
         self.statement = statement
+        self.signatureMldsaHex = signatureMldsaHex
     }
 
     
@@ -15539,7 +17458,8 @@ public struct FfiConverterTypeSignedMembershipStatement: FfiConverterRustBuffer 
             try SignedMembershipStatement(
                 statementHex: FfiConverterString.read(from: &buf), 
                 signatureHex: FfiConverterString.read(from: &buf), 
-                statement: FfiConverterTypeMembershipStatement.read(from: &buf)
+                statement: FfiConverterTypeMembershipStatement.read(from: &buf), 
+                signatureMldsaHex: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -15547,6 +17467,7 @@ public struct FfiConverterTypeSignedMembershipStatement: FfiConverterRustBuffer 
         FfiConverterString.write(value.statementHex, into: &buf)
         FfiConverterString.write(value.signatureHex, into: &buf)
         FfiConverterTypeMembershipStatement.write(value.statement, into: &buf)
+        FfiConverterOptionString.write(value.signatureMldsaHex, into: &buf)
     }
 }
 
@@ -15573,12 +17494,22 @@ public func FfiConverterTypeSignedMembershipStatement_lower(_ value: SignedMembe
 public struct SignedRefreshRecord: Equatable, Hashable {
     public var recordHex: String
     public var signatureHex: String
+    /**
+     * Post-quantum signatures: the signature's ML-DSA half, hex, as served or as
+     * this device signed it; None from a signer that made none.
+     */
+    public var signatureMldsaHex: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(recordHex: String, signatureHex: String) {
+    public init(recordHex: String, signatureHex: String, 
+        /**
+         * Post-quantum signatures: the signature's ML-DSA half, hex, as served or as
+         * this device signed it; None from a signer that made none.
+         */signatureMldsaHex: String? = nil) {
         self.recordHex = recordHex
         self.signatureHex = signatureHex
+        self.signatureMldsaHex = signatureMldsaHex
     }
 
     
@@ -15596,13 +17527,15 @@ public struct FfiConverterTypeSignedRefreshRecord: FfiConverterRustBuffer {
         return
             try SignedRefreshRecord(
                 recordHex: FfiConverterString.read(from: &buf), 
-                signatureHex: FfiConverterString.read(from: &buf)
+                signatureHex: FfiConverterString.read(from: &buf), 
+                signatureMldsaHex: FfiConverterOptionString.read(from: &buf)
         )
     }
 
     public static func write(_ value: SignedRefreshRecord, into buf: inout [UInt8]) {
         FfiConverterString.write(value.recordHex, into: &buf)
         FfiConverterString.write(value.signatureHex, into: &buf)
+        FfiConverterOptionString.write(value.signatureMldsaHex, into: &buf)
     }
 }
 
@@ -15733,6 +17666,13 @@ public struct SrpLoginProof: Equatable, Hashable, CustomDebugStringConvertible, 
      * don't need it can ignore this field.
      */
     public var sessionKey: String
+    /**
+     * Post-quantum: the login key, from the same bcrypt output as `x`
+     * (`login_key_from_bcrypt`), sent in step 2 as `login_key` beside
+     * `client_proof`. A step 2 answer without `server_proof` means the server took this key
+     * and ran no SRP; it stands only when this key was sent.
+     */
+    public var loginKey: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -15747,10 +17687,17 @@ public struct SrpLoginProof: Equatable, Hashable, CustomDebugStringConvertible, 
          * Base64-encoded shared session key `K`, derived from the SRP session
          * and optionally usable for post-auth channel binding. Callers that
          * don't need it can ignore this field.
-         */sessionKey: String) {
+         */sessionKey: String, 
+        /**
+         * Post-quantum: the login key, from the same bcrypt output as `x`
+         * (`login_key_from_bcrypt`), sent in step 2 as `login_key` beside
+         * `client_proof`. A step 2 answer without `server_proof` means the server took this key
+         * and ran no SRP; it stands only when this key was sent.
+         */loginKey: String? = nil) {
         self.clientPublic = clientPublic
         self.clientProof = clientProof
         self.sessionKey = sessionKey
+        self.loginKey = loginKey
     }
 
     
@@ -15789,7 +17736,8 @@ public struct FfiConverterTypeSrpLoginProof: FfiConverterRustBuffer {
             try SrpLoginProof(
                 clientPublic: FfiConverterString.read(from: &buf), 
                 clientProof: FfiConverterString.read(from: &buf), 
-                sessionKey: FfiConverterString.read(from: &buf)
+                sessionKey: FfiConverterString.read(from: &buf), 
+                loginKey: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -15797,6 +17745,7 @@ public struct FfiConverterTypeSrpLoginProof: FfiConverterRustBuffer {
         FfiConverterString.write(value.clientPublic, into: &buf)
         FfiConverterString.write(value.clientProof, into: &buf)
         FfiConverterString.write(value.sessionKey, into: &buf)
+        FfiConverterOptionString.write(value.loginKey, into: &buf)
     }
 }
 
@@ -15940,6 +17889,13 @@ public struct StoredKeyData: Equatable, Hashable, CustomDebugStringConvertible, 
      * emit empty `wrap_signature` strings.
      */
     public var signingPrivateKeyB64: String?
+    /**
+     * The account's post-quantum root (base64, 32 bytes), derived from
+     * the master key at sign-in. `None` on installs predating it and
+     * on an app that does not store it yet: that device gets it at its
+     * next sign-in.
+     */
+    public var pqRootB64: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -15958,11 +17914,18 @@ public struct StoredKeyData: Equatable, Hashable, CustomDebugStringConvertible, 
          * User's Ed25519 signing private key as 32-byte secret seed, base64-encoded.
          * `None` on installs predating wrap signatures. Clients without a signing key
          * emit empty `wrap_signature` strings.
-         */signingPrivateKeyB64: String?) {
+         */signingPrivateKeyB64: String?, 
+        /**
+         * The account's post-quantum root (base64, 32 bytes), derived from
+         * the master key at sign-in. `None` on installs predating it and
+         * on an app that does not store it yet: that device gets it at its
+         * next sign-in.
+         */pqRootB64: String? = nil) {
         self.privateKey = privateKey
         self.circleKeysJson = circleKeysJson
         self.pinnedKeysJson = pinnedKeysJson
         self.signingPrivateKeyB64 = signingPrivateKeyB64
+        self.pqRootB64 = pqRootB64
     }
 
     
@@ -16002,7 +17965,8 @@ public struct FfiConverterTypeStoredKeyData: FfiConverterRustBuffer {
                 privateKey: FfiConverterString.read(from: &buf), 
                 circleKeysJson: FfiConverterString.read(from: &buf), 
                 pinnedKeysJson: FfiConverterOptionString.read(from: &buf), 
-                signingPrivateKeyB64: FfiConverterOptionString.read(from: &buf)
+                signingPrivateKeyB64: FfiConverterOptionString.read(from: &buf), 
+                pqRootB64: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -16011,6 +17975,7 @@ public struct FfiConverterTypeStoredKeyData: FfiConverterRustBuffer {
         FfiConverterString.write(value.circleKeysJson, into: &buf)
         FfiConverterOptionString.write(value.pinnedKeysJson, into: &buf)
         FfiConverterOptionString.write(value.signingPrivateKeyB64, into: &buf)
+        FfiConverterOptionString.write(value.pqRootB64, into: &buf)
     }
 }
 
@@ -17063,6 +19028,92 @@ public func FfiConverterTypeMembershipStatementKind_lower(_ value: MembershipSta
 }
 
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What `pin_member_mldsa_key` did with a member's ML-DSA key (post-quantum signatures).
+ */
+
+public enum MlDsaPinState: Equatable, Hashable {
+    
+    /**
+     * No ML-DSA key was pinned for the member: this one is, beside their classical keys.
+     */
+    case newPinning
+    /**
+     * The key pinned for the member: nothing changes.
+     */
+    case matched
+    /**
+     * Another key than the one pinned, under the same signing key: refused, and the pinned key
+     * stays. It cannot be legitimate (the key derives from the account's root, which changes
+     * only with the identity, and so with the classical keys).
+     */
+    case changed
+
+
+
+}
+
+#if compiler(>=6)
+extension MlDsaPinState: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeMlDsaPinState: FfiConverterRustBuffer {
+    typealias SwiftType = MlDsaPinState
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> MlDsaPinState {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .newPinning
+        
+        case 2: return .matched
+        
+        case 3: return .changed
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: MlDsaPinState, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .newPinning:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .matched:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .changed:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlDsaPinState_lift(_ buf: RustBuffer) throws -> MlDsaPinState {
+    return try FfiConverterTypeMlDsaPinState.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeMlDsaPinState_lower(_ value: MlDsaPinState) -> RustBuffer {
+    return FfiConverterTypeMlDsaPinState.lower(value)
+}
+
+
 
 /**
  * Error types for the mobile SDK (exposed to Swift/Kotlin via UniFFI)
@@ -17303,6 +19354,98 @@ public func FfiConverterTypeOwnStatementSigner_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeOwnStatementSigner_lower(_ value: OwnStatementSigner) -> RustBuffer {
     return FfiConverterTypeOwnStatementSigner.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What the device whose personal key IS the recorded one finds in the
+ * server's PUBLISHED copy (see `check_published_personal_copy`). Only
+ * `CannotOpen` and `Unsigned` may lead to a republish or a signature,
+ * and never of a key taken on trust.
+ * Retiring classical copies, for the personal copy: what to send so that one of
+ * this account's own personal copies, the stored one or a retired one as served, loses its
+ * classical wrap (`POST /api/v1/users/me/self-key/seal-alone`, the copy named by its wrap's
+ * sha256). `Drop`: its seal opens to the key its wrap opens to and carries this account's own
+ * signature, so nothing goes with the request. `Seal`: it has no seal and its wrap carries this
+ * account's own signature, so the key was sealed here to this account's X-Wing key, opened again
+ * to check, and goes with the request. `Keep`: anything else (no root or signing key, a wrap
+ * that does not open with the current identity, a seal of another key or not ours, half a seal,
+ * a key this account never signed).
+ */
+
+public enum PersonalCopySealAlonePlan: Equatable, Hashable {
+    
+    case keep
+    case drop
+    case seal(pqWrapHex: String, pqWrapSignatureHex: String, pqWrapSignatureMldsaHex: String?
+    )
+
+
+
+}
+
+#if compiler(>=6)
+extension PersonalCopySealAlonePlan: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePersonalCopySealAlonePlan: FfiConverterRustBuffer {
+    typealias SwiftType = PersonalCopySealAlonePlan
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PersonalCopySealAlonePlan {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .keep
+        
+        case 2: return .drop
+        
+        case 3: return .seal(pqWrapHex: try FfiConverterString.read(from: &buf), pqWrapSignatureHex: try FfiConverterString.read(from: &buf), pqWrapSignatureMldsaHex: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PersonalCopySealAlonePlan, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .keep:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .drop:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .seal(pqWrapHex,pqWrapSignatureHex,pqWrapSignatureMldsaHex):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(pqWrapHex, into: &buf)
+            FfiConverterString.write(pqWrapSignatureHex, into: &buf)
+            FfiConverterOptionString.write(pqWrapSignatureMldsaHex, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePersonalCopySealAlonePlan_lift(_ buf: RustBuffer) throws -> PersonalCopySealAlonePlan {
+    return try FfiConverterTypePersonalCopySealAlonePlan.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePersonalCopySealAlonePlan_lower(_ value: PersonalCopySealAlonePlan) -> RustBuffer {
+    return FfiConverterTypePersonalCopySealAlonePlan.lower(value)
 }
 
 
@@ -17602,12 +19745,6 @@ public func FfiConverterTypePinState_lower(_ value: PinState) -> RustBuffer {
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
-/**
- * What the device whose personal key IS the recorded one finds in the
- * server's PUBLISHED copy (see `check_published_personal_copy`). Only
- * `CannotOpen` and `Unsigned` may lead to a republish or a signature,
- * and never of a key taken on trust.
- */
 
 public enum PublishedCopyStatus: Equatable, Hashable {
     
@@ -20474,6 +22611,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
+    typealias SwiftType = Data?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterData.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeApproximatedLocation: FfiConverterRustBuffer {
     typealias SwiftType = ApproximatedLocation?
 
@@ -20538,6 +22699,30 @@ fileprivate struct FfiConverterOptionTypeCircleHead: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeCircleHead.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeCircleKeySeal: FfiConverterRustBuffer {
+    typealias SwiftType = CircleKeySeal?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeCircleKeySeal.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeCircleKeySeal.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -21623,6 +23808,19 @@ public func isSealedBackupFile(text: String) -> Bool  {
 })
 }
 /**
+ * Post-quantum: the login key, standard base64 of
+ * BLAKE3 derive_key("pingolin.login_key.v1", the bcrypt output as UTF-8), for a client that
+ * runs bcrypt itself (both Android apps). The same bcrypt output its SRP `x` starts from;
+ * the account site derives the same (auth account/src/lib/srp.ts loginKeyFromBcrypt).
+ */
+public func loginKeyFromBcrypt(bcryptOutput: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_pingolin_mobile_fn_func_login_key_from_bcrypt(
+        FfiConverterString.lower(bcryptOutput),$0
+    )
+})
+}
+/**
  * Open a sealed backup, returning the payload JSON to hand to the ordinary
  * restore path.
  */
@@ -21631,6 +23829,19 @@ public func openBackupFile(text: String, passphrase: String)throws  -> String  {
     uniffi_pingolin_mobile_fn_func_open_backup_file(
         FfiConverterString.lower(text),
         FfiConverterString.lower(passphrase),$0
+    )
+})
+}
+/**
+ * A push sealed to this install's X-Wing push key (`sealed_xwing`, standard base64), opened
+ * with its seed: the sealed JSON object's text. `DecryptionFailed` when it does not open (a seal
+ * for another install, or a damaged one).
+ */
+public func openSealedPush(seedBase64: String, sealedBase64: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_func_open_sealed_push(
+        FfiConverterString.lower(seedBase64),
+        FfiConverterString.lower(sealedBase64),$0
     )
 })
 }
@@ -21646,6 +23857,17 @@ public func openBackupFile(text: String, passphrase: String)throws  -> String  {
 public func providerSpecs() -> [ProviderSpec]  {
     return try!  FfiConverterSequenceTypeProviderSpec.lift(try! rustCall() {
     uniffi_pingolin_mobile_fn_func_provider_specs($0
+    )
+})
+}
+/**
+ * The X-Wing public key (standard base64, 1216 bytes) of an install's push key, from its
+ * 32-byte seed (standard base64): the device registration's `device_kem_public_key`.
+ */
+public func pushKemPublicKey(seedBase64: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMobileError_lift) {
+    uniffi_pingolin_mobile_fn_func_push_kem_public_key(
+        FfiConverterString.lower(seedBase64),$0
     )
 })
 }
@@ -21775,10 +23997,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_func_is_sealed_backup_file() != 52972) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_func_login_key_from_bcrypt() != 4667) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_func_open_backup_file() != 25733) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_func_open_sealed_push() != 23435) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_func_provider_specs() != 32197) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_func_push_kem_public_key() != 16239) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_func_seal_backup_file() != 40637) {
@@ -21964,6 +24195,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cityindex_ensure_country_tier() != 65059) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cityindex_ensure_landmarks() != 24227) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cityindex_ensure_tier1() != 55367) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -21973,7 +24207,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cityindex_ensure_tier3() != 51675) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cityindex_follow_lists_version() != 21973) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cityindex_is_country_tier_loaded() != 44594) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cityindex_is_landmarks_loaded() != 55477) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cityindex_is_tier1_loaded() != 29670) {
@@ -21985,7 +24225,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cityindex_is_tier3_loaded() != 36565) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cityindex_open_landmarks() != 49896) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cityindex_search() != 5474) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cityindex_search_landmarks() != 21853) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cityindex_search_ranked() != 52481) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_account_kem_key_publication() != 5132) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_account_mldsa_key_publication() != 36687) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_active_key_came_via_previous_identity() != 60507) {
@@ -21997,7 +24252,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_adopt_personal_key() != 60469) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_approve_member_key_change() != 26723) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_adopt_personal_key_from_seal() != 14048) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_approve_member_key_change() != 18304) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_begin_bulk_key_import() != 61328) {
@@ -22006,10 +24264,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_chain_role() != 64948) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_check_note_share_seal() != 29433) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_check_personal_key_adoption() != 24732) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_check_personal_key_adoption_from_seal() != 1503) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_check_published_personal_copy() != 5944) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_check_published_personal_copy_from_seal() != 62865) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_circle_has_refresh_records() != 31405) {
@@ -22195,6 +24462,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_forget_circle() != 27673) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_generate_avatar_key() != 10112) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_generate_keypair() != 37462) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22231,6 +24501,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_has_peer_session_key_for() != 59870) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_has_pq_root() != 32595) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_holds_previous_identity() != 39058) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22243,16 +24516,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_peer_session_key() != 48027) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_pq_root() != 55021) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_pq_root_from_master_key() != 21583) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_previous_identities() != 10152) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_previous_identities_v2() != 41450) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_private_key() != 56355) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_previous_identity_roots() != 41427) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_refresh_records() != 21200) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_private_key() != 55410) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_refresh_records() != 59674) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_import_signing_private_key() != 19169) {
@@ -22279,25 +24561,52 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_note_circle_has_records() != 25252) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_note_share_seal_mldsa_half() != 34464) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_note_vault_key_v2_base64() != 46817) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_open_avatar() != 23078) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_open_note_share_seal() != 26326) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_parse_membership_statement() != 22286) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_persist_keys() != 35294) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_personal_copy_seal_alone_plan() != 49573) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_personal_copy_superseded_by_reset() != 27799) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_personal_key_taken_on_trust() != 743) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_personal_copy_superseded_by_reset_from_seal() != 38698) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_personal_key_taken_on_trust() != 33969) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_pin_member_keys() != 23438) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_pin_member_mldsa_key() != 18571) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_pinned_mldsa_key() != 46399) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_pinned_sharing_key() != 60964) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_pinned_signing_key() != 40696) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_pq_root_base64() != 10539) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_prepare_circle_creation() != 51586) {
@@ -22333,10 +24642,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_register_secure_storage() != 30055) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_renew_invitation() != 10455) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_renew_invitation() != 28141) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_retain_member_pins() != 44458) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_seal_avatar() != 32025) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_seal_circle_key_for_member() != 63015) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_sign_circle_creation_wrap() != 52835) {
@@ -22369,7 +24684,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_store_circle_key() != 42094) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_store_circle_key_with_seal() != 51633) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_store_first_circle_key() != 47792) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_store_first_circle_key_from_seal() != 21942) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_unwrap_and_decrypt_location() != 44250) {
@@ -22390,22 +24711,37 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_unwrap_and_decrypt_place_opened() != 36682) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_unwrap_avatar_key_for_circle() != 5693) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_unwrap_avatar_key_for_self() != 10578) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_unwrap_place_key() != 5353) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_unwrap_place_key_opened() != 16377) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_circle_head() != 44572) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_account_pq_keys() != 22185) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_membership_statement() != 65172) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_circle_head() != 8338) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_own_membership_statement() != 37961) {
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_membership_statement() != 46658) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_own_membership_statement() != 18192) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_verify_wrap() != 23950) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_wrap_avatar_key_for_circle() != 19816) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_cryptomanager_wrap_avatar_key_for_self() != 63157) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_cryptomanager_wrap_circle_key_for_member_full() != 50657) {
@@ -22627,6 +24963,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_cached_tile_count() != 21606) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_cities_version() != 41583) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_clear_cache() != 1209) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -22636,7 +24975,16 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_ensure_tile_for_coords_loaded() != 64167) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_ensure_tile_for_coords_loaded_within() != 15640) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_ensure_tile_loaded_by_id() != 55046) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_ensure_tiles_loaded_by_ids() != 12267) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_ensure_tiles_loaded_by_ids_within() != 8270) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_fetch_manifest() != 37568) {
@@ -22645,19 +24993,34 @@ private let initializationResult: InitializationResult = {
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_forward() != 51496) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_forward_near() != 4031) {
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_forward_near() != 2189) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_forward_near_in() != 20385) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_has_manifest() != 33921) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_lookup_city_shard_tiles() != 42897) {
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_lookup_city_shard_tiles() != 45974) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_name_index_cells() != 65492) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_postcode_area() != 13704) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_prewarm_tile_cache() != 25764) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_reverse() != 3635) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_set_compact_files() != 57148) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_pingolin_mobile_checksum_method_tilegeocoder_set_name_index() != 13448) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_pingolin_mobile_checksum_constructor_backgroundlocationservice_new() != 43382) {

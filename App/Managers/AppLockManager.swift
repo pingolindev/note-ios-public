@@ -66,12 +66,14 @@ final class AppLockManager: ObservableObject {
             guard ok else { return }
             config.appLockEnabled = true
             isLocked = false
+            WidgetSnapshotPublisher.publish()
         } else {
             // Disabling does NOT re-prompt: device-level auth already
             // covers the user identity here (they unlocked the device
             // to reach Settings).
             config.appLockEnabled = false
             isLocked = false
+            WidgetSnapshotPublisher.publish()
         }
     }
 

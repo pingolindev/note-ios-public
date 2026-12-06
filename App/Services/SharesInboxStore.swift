@@ -136,7 +136,9 @@ final class SharesInboxStore: ObservableObject {
             Self.log.error("INBOX NOT REFRESHED: a stored trust record (pins, rollback floors or item owners) can't be read; nothing was fetched, opened or changed: \(String(describing: error), privacy: .public)")
             return
         }
-        let inbox = try await APIService.shared.listInbox()
+        let inbox = try await APIService.shared.listInbox(
+            // Seals alone: with the root, shares whose key is only the seal come too.
+            sealAlone: SDKCrypto.cryptoManager.hasPqRoot())
         // The account is checked again after every await: a sign-out or another
         // account's sign-in landing in one must not have this refresh decide or
         // write anything. `priv` is captured by value into the detached unwrap
@@ -163,13 +165,32 @@ final class SharesInboxStore: ObservableObject {
         // the main actor. Do it off-main and republish the result on MainActor.
         // Only the shares the verdict let through are ever unwrapped.
         let admitted = verdict.admitted.map(\.share)
-        let (notes, keys, noteNotebooks, opened) = await Task.detached {
-            Self.decryptInbox(admitted, sharingPrivateKeyBase64: priv, sharingPublicKey: pub)
+        let checked = verdict.admitted
+        let sealCheck = Self.sealCheck
+        // Seals alone: the keys the verdict opened from a seal with no box, by share.
+        let sealKeys = Dictionary(verdict.admitted.compactMap { a in a.sealKey.map { (a.share.shareId, $0) } },
+                                  uniquingKeysWith: { first, _ in first })
+        let (opening, refused) = await Task.detached {
+            let opening = Self.decryptInbox(admitted, sealKeys: sealKeys, sharingPrivateKeyBase64: priv, sharingPublicKey: pub)
+            return (opening, Self.sealRefused(checked, keys: opening.keys, me: me, anchors: SharePairsAnchorStore.shared, check: sealCheck))
         }.value
         guard Self.acting(me) else { return }
+        // A share whose X-Wing seal holds another key than its box is refused like a
+        // forged signature: nothing of it is published or kept.
+        var (notes, keys, noteNotebooks, opened) = opening
+        var blocked = verdict.blocked
+        for a in checked where refused.contains(a.share.shareId) {
+            Self.log.warning("REFUSING a share whose X-Wing seal holds another content key shareId=\(a.share.shareId, privacy: .public)")
+            notes[a.share.itemId] = nil
+            keys[a.share.itemId] = nil
+            noteNotebooks[a.share.shareId] = nil
+            opened.remove(a.share.itemId)
+            blocked.append(BlockedShare(shareId: a.share.shareId, itemId: a.share.itemId, ownerId: a.share.ownerId,
+                                        ownerEmail: a.share.ownerEmail, reason: Self.forged))
+        }
         sharedNotes = notes
         contentKeys = keys
-        blockedShares = verdict.blocked
+        blockedShares = blocked
         noteShareNotebooks = noteNotebooks
 
         // A first contact that opened TOFU-pins its sender's directory keys and
@@ -177,6 +198,15 @@ final class SharesInboxStore: ObservableObject {
         // the key-change alarm. No await follows, so these writes run for the
         // account checked just above.
         keyChangeAlarms = Self.afterOpening(verdict, opened: opened, directory: directory, me: me, myEmail: myEmail)
+        // Post-quantum signatures: the senders of the shares that opened, their
+        // ML-DSA keys beside the keys pinned for them, in a detached task (ContactMlDsaPinPass).
+        let contacts = verdict.admitted.compactMap { a -> ContactMlDsaPinPass.Contact? in
+            guard opened.contains(a.share.itemId), let email = a.share.ownerEmail else { return nil }
+            return ContactMlDsaPinPass.Contact(userId: a.share.ownerId, email: email)
+        }
+        if !contacts.isEmpty {
+            Task.detached(priority: .utility) { await ContactMlDsaPinPass.shared.run(contacts: contacts) }
+        }
     }
 
     private static let log = Logger(subsystem: "com.pingolin.note", category: "inbox")
@@ -218,6 +248,13 @@ final class SharesInboxStore: ObservableObject {
         let firstContact: Bool
         /// The owner's directory keys, when the entry names that owner.
         let dirKeys: DirectoryKeys?
+        /// The pinned signing key its wrap signature verified under; none for a
+        /// first contact. Its X-Wing seal is checked under the same key.
+        var signerHex: String? = nil
+        /// The ML-DSA key pinned beside that signing key, which the seal's half is checked under.
+        var signerMldsaHex: String? = nil
+        /// Seals alone: the content key its seal opened to, for a share with no box.
+        var sealKey: [UInt8]? = nil
     }
 
     /// What one refresh decided, before any key was touched.
@@ -242,6 +279,10 @@ final class SharesInboxStore: ObservableObject {
         var row: (String) -> ItemRecord?
         /// A wrap on the row opens under one of this account's vault keys.
         var opensUnderOurVault: (ItemRecord) -> Bool
+        /// Seals alone: a share's content key from its seal (seal, signature, signer, sender,
+        /// recipient, item, generation, the signature's ML-DSA half, the sender's pinned ML-DSA key),
+        /// with this device's root or a restored earlier one.
+        var openSeal: @MainActor (String, String, String, String, String, String, UInt32, String?, String?) -> [UInt8]? = { _, _, _, _, _, _, _, _, _ in nil }
 
         static func live(vaults: [String]) -> Trust {
             Trust(
@@ -251,7 +292,19 @@ final class SharesInboxStore: ObservableObject {
                 accept: { try NoteGenFloorStore.shared.accept($0, owner: $1, generation: $2) },
                 verify: { WrapSigner.verifyInboundGen(signingPubkeyHex: $0, signatureHex: $1, senderUserId: $2, recipientUserId: $3, itemId: $4, contentKeyVersion: $5, wrappedKeyB64: $6) },
                 row: { NoteStore.shared.fetchById($0) },
-                opensUnderOurVault: { SharesInboxStore.opensUnder($0, vaults: vaults) }
+                opensUnderOurVault: { SharesInboxStore.opensUnder($0, vaults: vaults) },
+                openSeal: { seal, signature, signer, sender, recipient, item, generation, half, signerMldsa in
+                    // From the item's anchor on (SharePairsAnchorStore), a seal needs its half.
+                    if half == nil, SharePairsAnchorStore.shared.halfRequired(item, generation) { return nil }
+                    let key = SDKCrypto.cryptoManager.openNoteShareSeal(
+                        sealBase64: seal, signatureHex: signature, signerHex: signer, senderUserId: sender,
+                        recipientUserId: recipient, itemId: item, generation: generation,
+                        pqWrapSignatureMldsaHex: half, signerMldsaPubkeyHex: signerMldsa).map { [UInt8]($0) }
+                    if key != nil, half != nil, signerMldsa != nil {
+                        SharePairsAnchorStore.shared.noteVerifiedHalf(item, generation)
+                    }
+                    return key
+                }
             )
         }
     }
@@ -363,10 +416,23 @@ final class SharesInboxStore: ObservableObject {
             let pinned = try trust.pinned(owner)
             if entry != nil, dirKeys == nil, pinned == nil { block(share, notConfirmed); continue }
 
+            // Seals alone: a share whose key is only the X-Wing seal, no box.
+            let aloneSeal = share.wrappedKey == nil ? share.pqWrappedKey.flatMap { seal in
+                share.pqWrapSignature.map { (seal, $0.lowercased()) }
+            } : nil
+            let sealGeneration = Int64(share.contentKeyGeneration ?? 1)
             guard let pinned else {
                 // Grace: an unpinned owner is a first contact (TOFU). It is
                 // unwrapped; its sender is pinned and its item bound once it opens.
-                verdict.admitted.append(Admitted(share: share, firstContact: true, dirKeys: dirKeys))
+                // A seal alone opens under the directory's key for this owner (the
+                // box's first-use grace); one that does not stays unopened here.
+                var admitted = Admitted(share: share, firstContact: true, dirKeys: dirKeys)
+                if let (seal, signature) = aloneSeal, let signer = dirKeys?.signingPub {
+                    admitted.sealKey = trust.openSeal(seal, signature, signer.lowercased(), owner, me, item,
+                                                      UInt32(truncatingIfNeeded: sealGeneration),
+                                                      share.pqWrapSignatureMldsa?.lowercased(), nil).flatMap { $0.count == 32 ? $0 : nil }
+                }
+                verdict.admitted.append(admitted)
                 continue
             }
             // A pinned owner's changed directory keys raise the key-change alarm.
@@ -381,6 +447,21 @@ final class SharesInboxStore: ObservableObject {
                 if let held = verdict.changedKeys[owner] {
                     verdict.changedKeys[owner] = (held.keys, held.email, held.refused + 1)
                 }
+            }
+            // A seal alone from a pinned owner opens under the pin: one under a pin in
+            // conflict, below the item's floor, or that does not open is refused like a
+            // forged box. Opened, it raises the floor and binds the item, as a box does.
+            if let (seal, signature) = aloneSeal {
+                guard pinned.signingPubHex != SenderKeyPinStore.conflictKeyHex,
+                      sealGeneration >= (try trust.floor(item)),
+                      let key = trust.openSeal(seal, signature, pinned.signingPubHex.lowercased(), owner, me, item,
+                                               UInt32(truncatingIfNeeded: sealGeneration),
+                                               share.pqWrapSignatureMldsa?.lowercased(), pinned.mldsaPubHex), key.count == 32
+                else { refusedAgainstThePin(forged); continue }
+                try trust.accept(item, owner, sealGeneration)
+                verdict.admitted.append(Admitted(share: share, firstContact: false, dirKeys: dirKeys,
+                                                 signerHex: pinned.signingPubHex, signerMldsaHex: pinned.mldsaPubHex, sealKey: key))
+                continue
             }
             guard let sig = share.wrapSignature else { refusedAgainstThePin(notConfirmed); continue }
             guard let wrapped = share.wrappedKey else {
@@ -400,9 +481,49 @@ final class SharesInboxStore: ObservableObject {
             // Verified against the owner's pin: the item is theirs, and a real
             // generation raises its floor (one call).
             try trust.accept(item, owner, generation)
-            verdict.admitted.append(Admitted(share: share, firstContact: false, dirKeys: dirKeys))
+            verdict.admitted.append(Admitted(share: share, firstContact: false, dirKeys: dirKeys,
+                                             signerHex: pinned.signingPubHex, signerMldsaHex: pinned.mldsaPubHex))
         }
         return verdict
+    }
+
+    /// What a share's X-Wing seal says about the key its box opened to ("same",
+    /// "another" or "aside"; post-quantum): the SDK's checkNoteShareSeal, with the
+    /// root this app's CryptoManager holds. Tests swap it.
+    static var sealCheck: (WebKeyBridge.ShareSealCheck) -> String = { c in
+        SDKCrypto.cryptoManager.checkNoteShareSeal(
+            contentKey: c.contentKey, sealBase64: c.seal, signatureHex: c.signature, signerHex: c.signer,
+            senderUserId: c.sender, recipientUserId: c.recipient, itemId: c.itemId, generation: c.generation,
+            pqWrapSignatureMldsaHex: c.mldsaSignature, signerMldsaPubkeyHex: c.signerMldsa)
+    }
+
+    /// Post-quantum: the shares whose X-Wing seal holds another content key than
+    /// the one their box opened to. Checked only for a share verified against its
+    /// owner's pin, under that pinned key, as Note web's inbox and Android's do. A
+    /// seal that does not verify or open, or no root on this device, is set aside
+    /// and the box stands.
+    nonisolated static func sealRefused(
+        _ admitted: [Admitted], keys: [String: [UInt8]], me: String,
+        anchors: SharePairsAnchor? = nil,
+        check: (WebKeyBridge.ShareSealCheck) -> String
+    ) -> Set<String> {
+        var refused: Set<String> = []
+        for a in admitted {
+            guard let signer = a.signerHex, let seal = a.share.pqWrappedKey, let signature = a.share.pqWrapSignature,
+                  let key = keys[a.share.itemId], key.count == 32 else { continue }
+            let generation = UInt32(truncatingIfNeeded: a.share.contentKeyGeneration ?? 1)
+            let half = a.share.pqWrapSignatureMldsa?.lowercased()
+            // From the item's anchor on (SharePairsAnchorStore), a seal without its half is set
+            // aside and the box stands.
+            if half == nil, anchors?.halfRequired(a.share.itemId, generation) == true { continue }
+            let verdict = check(WebKeyBridge.ShareSealCheck(
+                contentKey: Data(key), seal: seal, signature: signature.lowercased(), signer: signer.lowercased(),
+                sender: a.share.ownerId, recipient: me, itemId: a.share.itemId,
+                generation: generation, mldsaSignature: half, signerMldsa: a.signerMldsaHex))
+            if verdict == "same", half != nil, a.signerMldsaHex != nil { anchors?.noteVerifiedHalf(a.share.itemId, generation) }
+            if verdict == "another" { refused.insert(a.share.shareId) }
+        }
+        return refused
     }
 
     /// Unwrap + decrypt every share the verdict let through. `nonisolated` so
@@ -412,6 +533,7 @@ final class SharesInboxStore: ObservableObject {
     /// per-share unwrap + decrypt loop.
     private nonisolated static func decryptInbox(
         _ inbox: [InboxShareResponse],
+        sealKeys: [String: [UInt8]] = [:],
         sharingPrivateKeyBase64 priv: String,
         sharingPublicKey pub: String
     ) -> (
@@ -428,13 +550,21 @@ final class SharesInboxStore: ObservableObject {
         for share in inbox {
             var decoded: DecodedNote?
             var decryptError: String?
-            if let wrapped = share.wrappedKey {
-                do {
-                    let key = try NoteCrypto.openSealedContentKey(
+            // The content key: for a seal alone, the one the verdict opened from the seal,
+            // else the box, opened here.
+            let sealKey: (() throws -> [UInt8])? = sealKeys[share.shareId].map { key in { key } }
+            let boxKey: (() throws -> [UInt8])? = share.wrappedKey.map { wrapped in
+                {
+                    try NoteCrypto.openSealedContentKey(
                         wrappedB64: wrapped,
                         sharingPrivateKeyBase64: priv,
                         sharingPublicKey: pub
                     )
+                }
+            }
+            if let contentKey = sealKey ?? boxKey {
+                do {
+                    let key = try contentKey()
                     keys[share.itemId] = key
                     let plaintext = try NoteCrypto.decryptItem(
                         share.encryptedContent,
@@ -728,7 +858,7 @@ extension InboxShareResponse {
             wrappedKey: wrappedKey, sharerPublicKey: sharerPublicKey, ownerEmail: ownerEmail,
             wrapSignature: wrapSignature, encryptedContent: encryptedContent, contentNonce: contentNonce,
             updatedAt: updatedAt, createdAt: createdAt, contentKeyGeneration: contentKeyGeneration,
-            itemType: itemType
+            itemType: itemType, pqWrappedKey: pqWrappedKey, pqWrapSignature: pqWrapSignature
         )
     }
 }

@@ -52,6 +52,9 @@ enum WebAppKeyHandoff {
         let sharingPubB64: String
         /// Present when this device holds the account's real Ed25519 seed.
         let signPublicB64: String?
+        /// Note's vault key v2, from the account's post-quantum root, which
+        /// stays native like the private keys.
+        var vaultV2B64: String? = nil
         var signingAvailable: Bool { signPublicB64 != nil }
     }
 
@@ -117,7 +120,9 @@ enum WebAppKeyHandoff {
             }
         }
 
-        return Keys(vaultKeyB64: vault, sharingPubB64: sharingPub, signPublicB64: signPublic)
+        SDKCrypto.ensurePqRoot()
+        return Keys(vaultKeyB64: vault, sharingPubB64: sharingPub, signPublicB64: signPublic,
+                    vaultV2B64: SDKCrypto.cryptoManager.noteVaultKeyV2Base64())
     }
 
     /// Returns the script, or nil when there is nothing safe to hand over.
@@ -137,7 +142,17 @@ enum WebAppKeyHandoff {
         } else {
             body += "s.removeItem('pingolin_note_sign_public');"
         }
-        body += "window.__pingolinKeyBridge=Object.freeze({version:\(WebKeyBridge.version),signing:\(signPublic != nil)});"
+        // Vault key v2 when this device holds the root; otherwise none is left
+        // over from an earlier hand-off.
+        if valid(keys.vaultV2B64), let v2 = keys.vaultV2B64 {
+            set("pingolin_note_vault_v2", v2)
+        } else {
+            body += "s.removeItem('pingolin_note_vault_v2');"
+        }
+        // sealsAlone: the op `openShareSeal` opens a share whose key is a seal alone, with the
+        // root this device holds (the same condition as vault key v2).
+        let sealsAlone = valid(keys.vaultV2B64)
+        body += "window.__pingolinKeyBridge=Object.freeze({version:\(WebKeyBridge.version),signing:\(signPublic != nil),sealsAlone:\(sealsAlone)});"
 
         // The origin guard first, outside everything. Then swallow failures
         // (a thrown exception at document start would take the whole page down),

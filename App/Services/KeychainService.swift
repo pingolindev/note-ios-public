@@ -41,6 +41,10 @@ final class KeychainService {
         /// Final vault key (BLAKE2b-keyed sharing private key). Used as
         /// vaultKeyBase64 for encryptNote/decryptNote.
         case vaultKey = "vault_key"
+        /// Note vault key v2 (post-quantum), derived from the account's root,
+        /// kept beside `.vaultKey` so the native readers, the extensions'
+        /// included, can try it right after the vault key.
+        case vaultKeyV2 = "vault_key_v2"
         /// X25519 sharing private key (32 bytes, base64). Unwrapped from
         /// encrypted_sharing_private_key with the master key during login.
         /// Needed for opening sealed-box wrapped keys from incoming shares.
@@ -107,7 +111,7 @@ final class KeychainService {
         /// own).
         var accessibility: CFString {
             switch self {
-            case .masterKey, .vaultKey, .sharingPrivateKey, .signingPrivateKey,
+            case .masterKey, .vaultKey, .vaultKeyV2, .sharingPrivateKey, .signingPrivateKey,
                  .accessToken, .refreshToken,
                  .attestKeyId, .attestCachedToken,
                  .localDbKey, .syncCursor, .syncCursorId:

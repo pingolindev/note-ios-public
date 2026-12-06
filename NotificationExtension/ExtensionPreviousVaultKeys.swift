@@ -50,7 +50,15 @@ enum ExtensionPreviousVaultKeys {
             else { return nil }
             return SealedPreviousIdentity(nonce: nonce, ciphertext: ciphertext)
         }
-        guard !sealed.isEmpty else { return [] }
+        // And each identity's root (post-quantum): what it wrote under Note vault key v2, opened
+        // with this account's root from the app's stored keys.
+        let roots = rows.compactMap { row -> SealedPreviousIdentity? in
+            guard let blob = (row as? [String: Any])?["app_sealed_pq_root"] as? [String: Any],
+                  let nonce = blob["nonce"] as? String, let ciphertext = blob["ciphertext"] as? String
+            else { return nil }
+            return SealedPreviousIdentity(nonce: nonce, ciphertext: ciphertext)
+        }
+        guard !sealed.isEmpty || !roots.isEmpty else { return [] }
 
         let manager = CryptoManager()
         manager.registerSecureStorage(storage: ExtensionKeyStorage())
@@ -61,7 +69,10 @@ enum ExtensionPreviousVaultKeys {
               let mine = Data(base64Encoded: stored), mine.count == 32,
               let exported = try? manager.exportPublicKey(), Data(base64Encoded: exported) == mine
         else { return [] }
-        guard (try? manager.importPreviousIdentities(sealed: sealed)) != nil else { return [] }
+        if !sealed.isEmpty {
+            guard (try? manager.importPreviousIdentities(sealed: sealed)) != nil else { return [] }
+        }
+        if !roots.isEmpty { _ = try? manager.importPreviousIdentityRoots(sealed: roots) }
         return manager.previousVaultKeys().compactMap { Data(base64Encoded: $0) }.filter { $0.count == 32 }
     }
 }
@@ -79,9 +90,12 @@ final class ExtensionKeyStorage: KeyStorageCallback {
         let circleKeys = try read("circle_keys_json")
         let pins = try read("pinned_keys_json")
         let signing = try read("signing_private_key_b64")
-        if privateKey == nil, circleKeys == nil, pins == nil, signing == nil { return nil }
+        // The account's root, which the app stores beside the keys: it opens the earlier
+        // identities' roots (`importPreviousIdentityRoots`).
+        let root = try read("pq_root_b64")
+        if privateKey == nil, circleKeys == nil, pins == nil, signing == nil, root == nil { return nil }
         return StoredKeyData(privateKey: privateKey ?? "", circleKeysJson: circleKeys ?? "",
-                             pinnedKeysJson: pins, signingPrivateKeyB64: signing)
+                             pinnedKeysJson: pins, signingPrivateKeyB64: signing, pqRootB64: root)
     }
 
     func storeKeys(data: StoredKeyData) throws {}

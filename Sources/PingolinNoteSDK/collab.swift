@@ -762,6 +762,76 @@ public func FfiConverterTypeNoteCiphertext_lower(_ value: NoteCiphertext) -> Rus
 }
 
 
+public struct NoteShareSeal {
+    public var pqWrappedKeyB64: String
+    public var pqWrapSignatureHex: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(pqWrappedKeyB64: String, pqWrapSignatureHex: String) {
+        self.pqWrappedKeyB64 = pqWrappedKeyB64
+        self.pqWrapSignatureHex = pqWrapSignatureHex
+    }
+}
+
+#if compiler(>=6)
+extension NoteShareSeal: Sendable {}
+#endif
+
+
+extension NoteShareSeal: Equatable, Hashable {
+    public static func ==(lhs: NoteShareSeal, rhs: NoteShareSeal) -> Bool {
+        if lhs.pqWrappedKeyB64 != rhs.pqWrappedKeyB64 {
+            return false
+        }
+        if lhs.pqWrapSignatureHex != rhs.pqWrapSignatureHex {
+            return false
+        }
+        return true
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(pqWrappedKeyB64)
+        hasher.combine(pqWrapSignatureHex)
+    }
+}
+
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeNoteShareSeal: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> NoteShareSeal {
+        return
+            try NoteShareSeal(
+                pqWrappedKeyB64: FfiConverterString.read(from: &buf), 
+                pqWrapSignatureHex: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: NoteShareSeal, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.pqWrappedKeyB64, into: &buf)
+        FfiConverterString.write(value.pqWrapSignatureHex, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNoteShareSeal_lift(_ buf: RustBuffer) throws -> NoteShareSeal {
+    return try FfiConverterTypeNoteShareSeal.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeNoteShareSeal_lower(_ value: NoteShareSeal) -> RustBuffer {
+    return FfiConverterTypeNoteShareSeal.lower(value)
+}
+
+
 public struct NoteShareWrapParams {
     public var senderUserId: String
     public var recipientUserId: String
@@ -1216,6 +1286,30 @@ fileprivate struct FfiConverterOptionData: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeNoteShareSeal: FfiConverterRustBuffer {
+    typealias SwiftType = NoteShareSeal?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeNoteShareSeal.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeNoteShareSeal.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceData: FfiConverterRustBuffer {
     typealias SwiftType = [Data]
 
@@ -1351,6 +1445,22 @@ public func sealForRecipient(contentKey: Data, recipientPublicKey: String)throws
     )
 })
 }
+public func sealNoteShareContentKey(contentKey: Data, itemId: String, generation: UInt32, senderUserId: String, recipientUserId: String, recipientSharingPubkeyHex: String, recipientSigningPubkeyHex: String, recipientKemPubkeyHex: String, kemStatementSignatureHex: String, secretSeed: Data) -> NoteShareSeal?  {
+    return try!  FfiConverterOptionTypeNoteShareSeal.lift(try! rustCall() {
+    uniffi_note_collab_sdk_fn_func_seal_note_share_content_key(
+        FfiConverterData.lower(contentKey),
+        FfiConverterString.lower(itemId),
+        FfiConverterUInt32.lower(generation),
+        FfiConverterString.lower(senderUserId),
+        FfiConverterString.lower(recipientUserId),
+        FfiConverterString.lower(recipientSharingPubkeyHex),
+        FfiConverterString.lower(recipientSigningPubkeyHex),
+        FfiConverterString.lower(recipientKemPubkeyHex),
+        FfiConverterString.lower(kemStatementSignatureHex),
+        FfiConverterData.lower(secretSeed),$0
+    )
+})
+}
 public func signNoteShareWrap(secretSeed: Data, params: NoteShareWrapParams)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCollabError_lift) {
     uniffi_note_collab_sdk_fn_func_sign_note_share_wrap(
@@ -1450,6 +1560,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_note_collab_sdk_checksum_func_seal_for_recipient() != 21155) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_note_collab_sdk_checksum_func_seal_note_share_content_key() != 36554) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_note_collab_sdk_checksum_func_sign_note_share_wrap() != 9272) {

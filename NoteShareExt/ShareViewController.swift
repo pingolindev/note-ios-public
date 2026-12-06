@@ -44,12 +44,16 @@ final class ShareDraft: ObservableObject {
     /// True until `extractInputs` has finished. The fields are disabled and a
     /// spinner shows, rather than the whole sheet being absent.
     @Published var loading = true
+    /// Photos, videos and PDFs shared with it, as kept (SharedInFiles).
+    @Published var files: [SharedInFiles.Entry] = []
 }
 
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     private let draft = ShareDraft()
     private var hosting: UIHostingController<SharePromptView>?
+    /// The files kept from this share, until Save queues them or Cancel drops them.
+    private var batch: SharedInFiles.Batch?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -71,6 +75,7 @@ final class ShareViewController: UIViewController {
         var text = ""
         var url: URL?
         var suppliedTitle = ""
+        var files: [(NSItemProvider, UTType)] = []
         for item in items {
             // The sharing app's own title for what it is sharing: a page
             // title from Safari, a subject from Mail. This is the direct iOS
@@ -80,6 +85,12 @@ final class ShareViewController: UIViewController {
             }
             guard let providers = item.attachments else { continue }
             for provider in providers {
+                // A photo, video or PDF is kept as a file (a PDF open in
+                // Safari also offers its URL: the file is what was meant).
+                if let type = SharedInFiles.fileType(of: provider) {
+                    files.append((provider, type))
+                    continue
+                }
                 if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier),
                    let loaded = try? await provider.loadItem(forTypeIdentifier: UTType.url.identifier) {
                     if let u = loaded as? URL {
@@ -100,7 +111,33 @@ final class ShareViewController: UIViewController {
 
         draft.noteBody = text.isEmpty ? (url?.absoluteString ?? "") : text
         draft.title = Self.title(supplied: suppliedTitle, url: url, body: text)
+        if !files.isEmpty { await keep(files) }
     }
+
+    /// Copy the shared files into the app group (SharedInFiles), each inside
+    /// the system's callback: its temporary copy is gone once that returns.
+    private func keep(_ files: [(NSItemProvider, UTType)]) async {
+        guard let root = SharedInFiles.root, let batch = SharedInFiles.Batch(root: root) else {
+            draft.files = files.map { SharedInFiles.Entry(name: $0.0.suggestedName ?? "file", type: "", size: 0,
+                                                          skipped: "unreadable") }
+            return
+        }
+        SharedInFiles.clearStale(root: root)
+        for (provider, type) in files {
+            let name = SharedInFiles.fileName(provider.suggestedName, type)
+            let mime = type.preferredMIMEType
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                let progress = provider.loadFileRepresentation(forTypeIdentifier: type.identifier) { file, _ in
+                    batch.add(name: name, type: mime, from: file)
+                    done.resume()
+                }
+                _ = progress
+            }
+        }
+        self.batch = batch
+        draft.files = batch.entries
+    }
+
 
     /// Best available title, in order of how much it is actually worth.
     ///
@@ -138,11 +175,24 @@ final class ShareViewController: UIViewController {
         let view = SharePromptView(
             draft: draft,
             onSave: { [weak self] title, body in
-                let draft = PendingShareDraft(title: title, body: body)
-                SharedAppGroup.setPendingDraft(draft)
-                self?.complete()
+                guard let self else { return }
+                // Files: queued with the words, for the app to open in a new
+                // note. Words alone: the draft the app saves on its next sync.
+                if let batch = self.batch, let root = SharedInFiles.root,
+                   batch.entries.contains(where: { $0.skipped == nil }), batch.finish() {
+                    SharedInFiles.addPending(
+                        SharedInFiles.Pending(batch: batch.id, title: title, body: body, createdAt: Date()), root: root
+                    )
+                } else {
+                    self.batch?.discard()
+                    SharedAppGroup.setPendingDraft(PendingShareDraft(title: title, body: body))
+                }
+                self.complete()
             },
-            onCancel: { [weak self] in self?.cancel() }
+            onCancel: { [weak self] in
+                self?.batch?.discard()
+                self?.cancel()
+            }
         )
         let host = UIHostingController(rootView: view)
         addChild(host)
@@ -173,6 +223,16 @@ struct SharePromptView: View {
         guard !draft.loading else { return false }
         return !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || !draft.noteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || draft.files.contains { $0.skipped == nil }
+    }
+
+    /// Why a file will not come, in a few words.
+    static func reason(_ skipped: String) -> String {
+        switch skipped {
+        case "too-large": return "Over 100 MB"
+        case "too-many": return "Too many files"
+        default: return "Can't be read"
+        }
     }
 
     var body: some View {
@@ -188,6 +248,22 @@ struct SharePromptView: View {
                         .frame(minHeight: 140)
                         .disabled(draft.loading)
                         .accessibilityIdentifier("share-ext-body")
+                }
+                if !draft.files.isEmpty {
+                    Section("Files") {
+                        ForEach(Array(draft.files.enumerated()), id: \.offset) { _, file in
+                            HStack {
+                                Text(file.name).lineLimit(1)
+                                Spacer()
+                                if let skipped = file.skipped {
+                                    Text(Self.reason(skipped))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    .accessibilityIdentifier("share-ext-files")
                 }
                 if draft.loading {
                     Section {

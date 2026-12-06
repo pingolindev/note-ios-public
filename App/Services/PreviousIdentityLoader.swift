@@ -43,6 +43,9 @@ final class PreviousIdentityLoader {
         var vaultKeys: () -> [String]
         /// For the log only: how many identities and signing keys the SDK holds.
         var counts: () -> (identities: Int, signingKeys: Int) = { (0, 0) }
+        /// Each identity's root (post-quantum), opened by the SDK with this account's root: adds
+        /// that identity's Note vault key v2 to `vaultKeys`.
+        var importRoots: ([PingolinNoteSDK.SealedPreviousIdentity]) throws -> Int = { _ in 0 }
 
         static let sdk = Importer(
             importSealed: { Int(try SDKCrypto.cryptoManager.importPreviousIdentities(sealed: $0)) },
@@ -50,7 +53,8 @@ final class PreviousIdentityLoader {
             counts: {
                 (Int(SDKCrypto.cryptoManager.previousIdentityCount()),
                  SDKCrypto.cryptoManager.previousSigningPublicKeys().count)
-            }
+            },
+            importRoots: { Int(try SDKCrypto.cryptoManager.importPreviousIdentityRoots(sealed: $0)) }
         )
     }
 
@@ -76,6 +80,9 @@ final class PreviousIdentityLoader {
     /// replaces, each one passes the union, so a later answer (empty, shorter,
     /// or false) can only add.
     private var held: [PingolinNoteSDK.SealedPreviousIdentity] = []
+    /// The roots' seals taken in so far, as `held` is for the private keys: every import passes
+    /// the union, so an empty or stale answer never takes one away.
+    private var heldRoots: [PingolinNoteSDK.SealedPreviousIdentity] = []
     /// Bumped by `reset()`: work that started for the previous account keeps
     /// nothing it finds.
     private var generation = 0
@@ -213,6 +220,10 @@ final class PreviousIdentityLoader {
             guard let blob = row.appSealedPrivateKey else { return nil }
             return PingolinNoteSDK.SealedPreviousIdentity(nonce: blob.nonce, ciphertext: blob.ciphertext)
         }
+        let roots = rows.compactMap { row -> PingolinNoteSDK.SealedPreviousIdentity? in
+            guard let blob = row.appSealedPqRoot else { return nil }
+            return PingolinNoteSDK.SealedPreviousIdentity(nonce: blob.nonce, ciphertext: blob.ciphertext)
+        }
 
         // Re-checked after the await, and under the lock `reset()` takes, so the
         // check and the import are one step (the rule for every key load that
@@ -240,18 +251,26 @@ final class PreviousIdentityLoader {
             Self.note("load: import failed (\(String(describing: type(of: error))))")
             throw error
         }
+        // Each identity's root too (post-quantum: its vault key v2), with the union as for the
+        // private keys. Best effort: without this account's root it opens nothing, and the
+        // private keys above stand on their own.
+        var rootsUnion = heldRoots
+        for blob in roots where !rootsUnion.contains(blob) { rootsUnion.append(blob) }
+        let rootsOpened = rootsUnion.isEmpty ? 0 : ((try? importer.importRoots(rootsUnion)) ?? 0)
         let keys = importer.vaultKeys()
         let after = importer.counts()
         Self.note("load: \(rows.count) row(s), \(sealed.count) v1 blob(s), "
             + "\(rows.filter { $0.appSealedPrivateKeyV2 != nil }.count) v2 blob(s), union \(union.count), "
-            + "imported \(imported); identities \(before.identities)→\(after.identities), "
+            + "imported \(imported); roots \(rootsUnion.count), opened \(rootsOpened); "
+            + "identities \(before.identities)→\(after.identities), "
             + "signing keys \(before.signingKeys)→\(after.signingKeys), vault keys \(vaultBefore)→\(keys.count)")
         held = union
+        heldRoots = rootsUnion
         loaded = true
         cachedVaultKeys = keys
         failures = 0
         retryAt = nil
-        return (imported, keys.count)
+        return (imported + rootsOpened, keys.count)
     }
 
     /// Whether this session's first load has been taken in.
@@ -285,6 +304,7 @@ final class PreviousIdentityLoader {
         loaded = false
         cachedVaultKeys = []
         held = []
+        heldRoots = []
         failures = 0
         retryAt = nil
         lock.unlock()

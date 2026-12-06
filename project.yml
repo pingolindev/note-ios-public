@@ -22,7 +22,7 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    MARKETING_VERSION: "1.0.8"
+    MARKETING_VERSION: "1.0.9"
     CURRENT_PROJECT_VERSION: "8"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: NO
@@ -55,6 +55,9 @@ targets:
         excludes:
           - "Info.plist"
       - path: Shared
+      # The Single Note widget's settings, which the app reads to keep the
+      # notes those widgets show in the widget data (WidgetSnapshotPublisher).
+      - path: NoteWidgets/SingleNoteIntent.swift
       # Third-party notices, shown offline under Settings → About → Open Source
       # Licenses: this app's own dependencies, and the Rust crates linked into
       # the SDK framework (build-ios.sh copies the SDK's inventory next to the

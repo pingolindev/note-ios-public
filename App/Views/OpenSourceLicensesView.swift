@@ -31,6 +31,13 @@ struct OpenSourceLicensesView: View {
     /// The editor this app loads is published separately, under the GPL too.
     static let editorSourceCode = URL(string: "https://github.com/pingolindev/note-web-public")!
 
+    /// The editor's own list of its components: its build writes it (note
+    /// ui/vite-licenses.ts) and the site serves it beside the editor this
+    /// app loads, so it is the list for the editor in use.
+    static func editorLicenses(webBaseURL: String) -> URL? {
+        URL(string: webBaseURL + "/licenses.html")
+    }
+
     /// The bundled inventories, in the order shown. A unit test fails the build
     /// that forgets one, instead of a user meeting an empty page.
     static let inventories: [(title: String, resource: String)] = [
@@ -62,6 +69,11 @@ struct OpenSourceLicensesView: View {
                                         ?? "This document is missing from the app bundle.")
                             .navigationTitle(inventory.title)
                             .navigationBarTitleDisplayMode(.inline)
+                    }
+                }
+                if let editor = Self.editorLicenses(webBaseURL: AppConfiguration.shared.webBaseURL) {
+                    Link(destination: editor) {
+                        Label("Editor Components", systemImage: "safari")
                     }
                 }
             }

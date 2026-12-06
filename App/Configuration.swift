@@ -169,6 +169,7 @@ final class AppConfiguration {
     private let appLockEnabledKey = "app_lock_enabled"
     private let pushDeliveryKey = "push_delivery_mode"
     private let notificationDetailKey = "notification_detail_level"
+    private let widgetNoteTextKey = "widget_note_text"
     private let autoLockTimeoutKey = "auto_lock_timeout"
     private let hideInAppSwitcherKey = "hide_in_app_switcher"
 
@@ -247,14 +248,10 @@ final class AppConfiguration {
     /// How much decrypted content reaches notifications + widget
     /// snapshots. Default: titles-only.
     ///
-    /// The widget snapshot persists this text to the app-group container
-    /// (see `SharedAppGroup.writeSnapshot`) as a data-protected file
-    /// (AfterFirstUnlock) that is excluded from backup, so it is not
-    /// iCloud/iTunes backup-eligible, unlike the note store's ciphertext
-    /// which is. Defaulting to `.titles` still means body snippets are
-    /// never written unless the user explicitly opts into "Titles and
-    /// content" via Settings; the same picker also governs how much
-    /// decrypted text lands in lock-screen notifications.
+    /// How much decrypted text lands in reminders and lock-screen
+    /// notifications. `.titles` by default. The widgets follow it only at
+    /// `.generic` (titles too become "Note"); their note text has its own
+    /// switch, `widgetNoteText`.
     var notificationDetail: NotificationDetailLevel {
         get {
             NotificationDetailLevel(
@@ -266,6 +263,28 @@ final class AppConfiguration {
             // The notification extension's banner follows it (`FinishBanner`).
             FinisherBridge.publishDetail(newValue.rawValue)
         }
+    }
+
+    /// "Note text in widgets": whether a Single Note widget shows its note's
+    /// text, apart from how much the notifications show. Text is shown by
+    /// default. See `widgetNoteText(stored:detailRaw:)`.
+    var widgetNoteText: Bool {
+        get {
+            Self.widgetNoteText(
+                stored: defaults.object(forKey: widgetNoteTextKey) as? Bool,
+                detailRaw: defaults.string(forKey: notificationDetailKey)
+            )
+        }
+        set { defaults.set(newValue, forKey: widgetNoteTextKey) }
+    }
+
+    /// On unless turned off, or unless "Notification detail" had been set to
+    /// Titles only or Generic, which kept the text out of widgets before this
+    /// switch existed: that choice stands.
+    static func widgetNoteText(stored: Bool?, detailRaw: String?) -> Bool {
+        if let stored { return stored }
+        guard let raw = detailRaw, let level = NotificationDetailLevel(rawValue: raw) else { return true }
+        return level == .full
     }
 
     var authBaseURL: String { environment.authBaseURL }

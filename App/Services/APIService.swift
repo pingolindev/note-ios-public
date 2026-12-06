@@ -109,10 +109,11 @@ actor APIService {
                               attestationToken: attest)
     }
 
-    func srpStep2(sessionId: String, clientPublic: String, clientProof: String) async throws -> SRPStep2Response {
+    func srpStep2(sessionId: String, clientPublic: String, clientProof: String, loginKey: String? = nil) async throws -> SRPStep2Response {
         let attest = await AttestationManager.shared.getOrFetchToken()
         return try await post("/api/v1/auth/srp/step2",
-                              body: SRPStep2Request(sessionId: sessionId, clientPublic: clientPublic, clientProof: clientProof),
+                              body: SRPStep2Request(sessionId: sessionId, clientPublic: clientPublic, clientProof: clientProof,
+                                                    loginKey: loginKey),
                               auth: false,
                               baseURL: config.authBaseURL,
                               attestationToken: attest)
@@ -142,6 +143,32 @@ actor APIService {
     /// server identifies the account from the session rather than an emailed
     /// identity, so there is no enumeration surface. Reuses SRPStep1Response
     /// (salt, server_public, session_id, bcrypt_salt).
+    /// Publishes the account's X-Wing key and its signature
+    /// (post-quantum). The server keeps the first key and
+    /// answers 200 for the same one again.
+    /// Says what this session's client reads (post-quantum readiness).
+    /// Bits are only ever added.
+    func reportPqReads(reads: Int, client: String) async throws -> EmptyResponse {
+        let body = PqReadsRequest(reads: reads, client: client)
+        return try await put("/api/v1/auth/session/pq-reads", body: body, auth: true, baseURL: config.authBaseURL)
+    }
+
+    func publishKemKey(kemPublicKey: String, kemKeySignature: String) async throws -> EmptyResponse {
+        let body = KemKeyRequest(kemPublicKey: kemPublicKey, kemKeySignature: kemKeySignature)
+        return try await put("/api/v1/auth/kem-key", body: body, auth: true, baseURL: config.authBaseURL)
+    }
+
+    /// PUT /api/v1/auth/mldsa-key: the account's ML-DSA key with the account
+    /// statement, signed by the signing key and the ML-DSA key (post-quantum
+    /// signatures). After `publishKemKey`: the statement names the X-Wing
+    /// key, and the server answers 409 without it.
+    func publishMldsaKey(mldsaPublicKey: String, pqKeysSignature: String,
+                         pqKeysMldsaSignature: String) async throws -> EmptyResponse {
+        let body = MldsaKeyRequest(mldsaPublicKey: mldsaPublicKey, pqKeysSignature: pqKeysSignature,
+                                   pqKeysMldsaSignature: pqKeysMldsaSignature)
+        return try await put("/api/v1/auth/mldsa-key", body: body, auth: true, baseURL: config.authBaseURL)
+    }
+
     /// Backend route: POST /api/v1/auth/reauth/srp/step1.
     func reauthStep1() async throws -> SRPStep1Response {
         try await post("/api/v1/auth/reauth/srp/step1",
@@ -155,9 +182,10 @@ actor APIService {
     /// DELETE /api/v1/auth/me in place of the raw password. A wrong password
     /// fails proof verification server-side and throws (401).
     /// Backend route: POST /api/v1/auth/reauth/srp/step2.
-    func reauthStep2(sessionId: String, clientPublic: String, clientProof: String) async throws -> ReauthStep2Response {
+    func reauthStep2(sessionId: String, clientPublic: String, clientProof: String, loginKey: String? = nil) async throws -> ReauthStep2Response {
         try await post("/api/v1/auth/reauth/srp/step2",
-                       body: SRPStep2Request(sessionId: sessionId, clientPublic: clientPublic, clientProof: clientProof),
+                       body: SRPStep2Request(sessionId: sessionId, clientPublic: clientPublic, clientProof: clientProof,
+                                             loginKey: loginKey),
                        baseURL: config.authBaseURL)
     }
 
@@ -469,12 +497,15 @@ actor APIService {
 
     // MARK: - Sharing
 
-    func lookupPublicKeys(emails: [String]) async throws -> PublicKeyLookupResponse {
-        try await post("/api/v1/users/public-keys", body: PublicKeyLookupRequest(emails: emails))
+    /// `includeMldsa`: also each account's ML-DSA key and account statement (ContactMlDsaPinPass only).
+    func lookupPublicKeys(emails: [String], includeMldsa: Bool = false) async throws -> PublicKeyLookupResponse {
+        try await post("/api/v1/users/public-keys",
+                       body: PublicKeyLookupRequest(emails: emails, includeMldsa: includeMldsa ? true : nil))
     }
 
-    func listInbox() async throws -> [InboxShareResponse] {
-        try await get("/api/v1/shares/inbox")
+    /// `sealAlone`: shares whose key is an X-Wing seal alone come with it.
+    func listInbox(sealAlone: Bool = false) async throws -> [InboxShareResponse] {
+        try await get("/api/v1/shares/inbox" + (sealAlone ? "?seal_alone=1" : ""))
     }
 
     // MARK: - Shared-note inbox recipient consent (dismiss + block)
@@ -990,6 +1021,25 @@ enum RefreshOutcome: Equatable {
 
 struct EmptyResponse: Codable {}
 
+/// The body of PUT /api/v1/auth/session/pq-reads.
+struct PqReadsRequest: Encodable {
+    let reads: Int
+    let client: String
+}
+
+/// The body of PUT /api/v1/auth/kem-key (snake_case on the wire, as every body).
+struct KemKeyRequest: Encodable {
+    let kemPublicKey: String
+    let kemKeySignature: String
+}
+
+/// The body of PUT /api/v1/auth/mldsa-key (snake_case on the wire, as every body).
+struct MldsaKeyRequest: Encodable {
+    let mldsaPublicKey: String
+    let pqKeysSignature: String
+    let pqKeysMldsaSignature: String
+}
+
 /// Server envelope (matches android Dtos.kt):
 /// `{ success: Bool, data: T?, error: String?, error_code: String? }`.
 /// A gated 402 additionally carries a structured `quota` object (shared
@@ -1129,6 +1179,10 @@ struct SRPStep2Request: Encodable {
     let sessionId: String
     let clientPublic: String
     let clientProof: String
+    /// Post-quantum: the login key beside the proof
+    /// (`login_key`; left out when nil). A key the server has on file signs in without SRP,
+    /// and the answer then carries no `server_proof`.
+    var loginKey: String? = nil
 }
 
 /// Mirrors android Dtos.kt. Server returns the encrypted-key
@@ -1436,6 +1490,15 @@ struct MeResponse: Decodable {
     /// absent: showing a claim we cannot substantiate would be worse than
     /// showing nothing.
     let guardianManaged: Bool?
+    /// What every active session of this account reads (post-quantum readiness): bit 2 of
+    /// `note` = Note vault key v2 (`VaultV2Writes`). Nil from a server from before it.
+    let pqReads: PqReadsResponse?
+}
+
+/// /auth/me `pq_reads`: the bits every active session of the account reports, per app.
+struct PqReadsResponse: Decodable {
+    let track: Int?
+    let note: Int?
 }
 
 struct EncryptedKeysResponse: Decodable {
@@ -1582,6 +1645,8 @@ struct LogoutRequest: Encodable {
 
 struct PublicKeyLookupRequest: Encodable {
     let emails: [String]
+    /// `include_mldsa` on the wire; left out when nil.
+    var includeMldsa: Bool? = nil
 }
 
 struct PublicKeyLookupResponse: Decodable {
@@ -1593,6 +1658,11 @@ struct PublicKeyLookupEntry: Decodable {
     let userId: String?
     let sharingPublicKey: String?
     let signingPublicKey: String?
+    /// With include_mldsa only: the X-Wing and ML-DSA keys and the account statement's two signatures.
+    var kemPublicKey: String? = nil
+    var mldsaPublicKey: String? = nil
+    var pqKeysSignature: String? = nil
+    var pqKeysMldsaSignature: String? = nil
 }
 
 struct InboxShareResponse: Decodable, Identifiable {
@@ -1621,6 +1691,14 @@ struct InboxShareResponse: Decodable, Identifiable {
     /// decode rather than one field. Absent means note, which is what every
     /// client assumed before the field existed.
     let itemType: Int?
+    /// The same content key sealed to this account's X-Wing key (base64) and the
+    /// sender's signature over the seal (hex), beside `wrappedKey` (post-quantum).
+    /// Both or neither; absent from older servers.
+    /// `var` with a default: still decoded.
+    var pqWrappedKey: String? = nil
+    var pqWrapSignature: String? = nil
+    /// That signature's ML-DSA half (hex), when the sender made one.
+    var pqWrapSignatureMldsa: String? = nil
 
     /// The item type, treating an absent one as a note.
     var itemTypeOrNote: Int { itemType ?? 1 }
@@ -1706,6 +1784,10 @@ struct PreviousIdentityResponse: Codable {
     let appSealedPrivateKey: SealedPreviousIdentityResponse?
     /// The v2 blob. Only counted for the log here; this app imports v1.
     var appSealedPrivateKeyV2: SealedPreviousIdentityResponse? = nil
+    /// The identity's post-quantum root, sealed under a key from this account's root:
+    /// what it wrote under Note vault key v2. Nil for a restore
+    /// from before it.
+    var appSealedPqRoot: SealedPreviousIdentityResponse? = nil
 }
 
 struct PreviousIdentitiesResponse: Codable {

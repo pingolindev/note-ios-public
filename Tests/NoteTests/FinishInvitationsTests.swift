@@ -269,6 +269,26 @@ final class FinishInvitationsTests: XCTestCase {
         XCTAssertEqual(InvitationFinisher.parsePins("{}"), [:])
     }
 
+    /// The account's key statements: the X-Wing key the page pinned from a contact's
+    /// pair-signed statement, read only beside its ML-DSA key; the finisher seals only to it.
+    func testThePagesXWingKeyIsReadBesideItsMlDsaKeyOnly() throws {
+        let mldsa = String(repeating: "ab", count: 1952)
+        let kem = String(repeating: "cd", count: 1216), other = String(repeating: "ef", count: 1216)
+        func record(_ mldsa: String?, _ kem: String?) -> String {
+            var fields = "\"sharingPubkeyHex\":\"\(s)\",\"signingPubkeyHex\":\"\(g)\""
+            if let mldsa { fields += ",\"mldsaPubkeyHex\":\"\(mldsa)\"" }
+            if let kem { fields += ",\"kemPubkeyHex\":\"\(kem)\"" }
+            return "{\(fields)}"
+        }
+        func kemOf(_ blob: String) throws -> String? { try XCTUnwrap(InvitationFinisher.parsePins(blob))[theirId]?.kemPubkeyHex }
+        let bare = theirId.replacingOccurrences(of: "-", with: "")
+        XCTAssertEqual(try kemOf("{\"\(theirId)\":\(record(mldsa, kem.uppercased()))}"), kem)
+        XCTAssertNil(try kemOf("{\"\(theirId)\":\(record(nil, kem))}"), "no ML-DSA key beside it")
+        XCTAssertNil(try kemOf("{\"\(theirId)\":\(record(mldsa, String(repeating: "cd", count: 1215)))}"), "malformed")
+        XCTAssertNil(try kemOf("{\"\(theirId)\":\(record(mldsa, kem)),\"\(bare)\":\(record(mldsa, other))}"), "two spellings disagree")
+        XCTAssertEqual(try kemOf("{\"\(theirId)\":\(record(mldsa, nil)),\"\(bare)\":\(record(mldsa, kem))}"), kem)
+    }
+
     func testABlobThatIsNotThePagesReadsAsNothing() {
         for blob in ["", "[]", "null", "7", "{\"not-an-id\":{\"sharingPubkeyHex\":\"a\",\"signingPubkeyHex\":\"b\"}}",
                      "{\"\(theirId)\":{\"signingPubkeyHex\":\"b\"}}", "{\"\(theirId)\":\"pin\"}"] {

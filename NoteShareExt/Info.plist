@@ -24,15 +24,13 @@
     <dict>
         <key>NSExtensionAttributes</key>
         <dict>
+            <!-- Text and links (saved as a draft), and photos, videos and
+                 PDFs (kept as files, SharedInFiles). A predicate, because
+                 the dictionary keys cannot name PDFs: anything else (a zip,
+                 a document) does not show Note in the share sheet. Pinned by
+                 NoteTests/ShareActivationRuleTests. -->
             <key>NSExtensionActivationRule</key>
-            <dict>
-                <key>NSExtensionActivationSupportsText</key>
-                <true/>
-                <key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
-                <integer>1</integer>
-                <key>NSExtensionActivationSupportsAttachmentsWithMaxCount</key>
-                <integer>0</integer>
-            </dict>
+            <string>SUBQUERY (extensionItems, $extensionItem, SUBQUERY ($extensionItem.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.image" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.movie" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.adobe.pdf" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" || ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.plain-text").@count &gt;= 1).@count &gt;= 1</string>
         </dict>
         <key>NSExtensionPrincipalClass</key>
         <string>NoteShareExt.ShareViewController</string>
