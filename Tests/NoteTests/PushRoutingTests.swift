@@ -40,6 +40,33 @@ final class PushRoutingTests: XCTestCase {
         XCTAssertEqual(PushNotificationManager.event(from: dispatched("reminder")), .reminder)
         XCTAssertEqual(PushNotificationManager.event(from: dispatched("identities")), .identities)
         XCTAssertEqual(PushNotificationManager.event(from: dispatched("finish_shares")), .finishShares)
+        XCTAssertEqual(PushNotificationManager.event(from: dispatched("board_card")), .boardCard(refId: shareId))
+    }
+
+    /// A card given to this person on a board: a background tickle like a share's,
+    /// whose `refId` is the note. The banner is the app's own words, one a board,
+    /// and its tap opens the note.
+    func testABoardCardPushNamesItsNoteAndNothingElse() {
+        let board = "9a0c7a18-5f4b-4d7e-8f0e-1c2b3d4e5f60"
+        XCTAssertEqual(PushNotificationManager.event(from: dispatched("board_card", refId: board)), .boardCard(refId: board))
+        XCTAssertEqual(PushNotificationManager.event(from: dispatched("board_card", refId: "../settings")), .boardCard(refId: nil))
+        XCTAssertEqual(PushNotificationManager.boardCardIdentifier(refId: board), "board-card-\(board)")
+        XCTAssertEqual(PushNotificationManager.boardCardIdentifier(refId: board.uppercased()), "board-card-\(board)",
+                       "the same board, whatever the case of its id, is one banner")
+        XCTAssertNotEqual(PushNotificationManager.boardCardIdentifier(refId: board),
+                          PushNotificationManager.boardCardIdentifier(refId: shareId))
+        XCTAssertEqual(PushNotificationManager.boardCardIdentifier(refId: nil), "board-card-app")
+    }
+
+    /// The banner's words are in the app's catalog in every language it ships.
+    func testTheBoardCardWordsAreInEveryLanguage() throws {
+        let catalog = try LocalizationTests.catalog("App/Localizable.xcstrings")
+        for key in ["A card was assigned to you", "Tap to open the board"] {
+            let entry = try XCTUnwrap(catalog[key], key)
+            for lang in ["de", "es", "fr", "ja", "ko", "pt", "zh-Hans"] {
+                XCTAssertFalse((LocalizationTests.value(entry, lang) ?? "").isEmpty, "\(key) in \(lang)")
+            }
+        }
     }
 
     /// `finish_shares` reaches iOS as a visible alert with mutable-content (the

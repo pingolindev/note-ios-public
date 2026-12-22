@@ -34,7 +34,8 @@ struct LoginView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 80, height: 80)
-                Text("Note")
+                // The app's name, in every language.
+                Text(verbatim: "Note")
                     .font(.largeTitle)
                     .fontWeight(.bold)
                 Text("Private notes")
@@ -203,11 +204,11 @@ struct LoginView: View {
                  .networkConnectionLost,
                  .dataNotAllowed,
                  .internationalRoamingOff:
-                return "You're offline. Check your connection and try again."
+                return String(localized: "You're offline. Check your connection and try again.")
             case .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed:
-                return "Couldn't reach the server. Try again in a moment."
+                return String(localized: "Couldn't reach the server. Try again in a moment.")
             default:
-                return "Network error. Check your connection and try again."
+                return String(localized: "Network error. Check your connection and try again.")
             }
         }
         if let api = error as? APIError {
@@ -215,16 +216,16 @@ struct LoginView: View {
             // (`login`, `twoFactorRefusal`), never "incorrect".
             let status = api.status ?? 0
             if status == 401 || status == 403 {
-                return "Email or password is incorrect."
+                return String(localized: "Email or password is incorrect.")
             }
             if status == 429 || api.code == "rate_limited" {
-                return "Too many sign-in attempts. Try again in a moment."
+                return String(localized: "Too many sign-in attempts. Try again in a moment.")
             }
             if status >= 500 {
-                return "The sign-in service is having trouble. Try again in a moment."
+                return String(localized: "The sign-in service is having trouble. Try again in a moment.")
             }
         }
-        return "Couldn't sign in. Please try again."
+        return String(localized: "Couldn't sign in. Please try again.")
     }
 }
 

@@ -22,10 +22,16 @@ settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    MARKETING_VERSION: "1.0.9"
+    MARKETING_VERSION: "1.0.13"
     CURRENT_PROJECT_VERSION: "8"
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: NO
+    # The languages the App Store build (Release) ships: a language
+    # joins once its translation has been checked, as on Android.
+    # ship-languages.sh drops every other .lproj from a Release build;
+    # ReleaseDev and Debug keep all eight. Space-separated catalog
+    # codes, e.g. "en fr". ShippedLanguagesTests names the same list.
+    PINGOLIN_SHIPPED_LANGUAGES: en de ko zh-Hans es ja fr pt
   configs:
     ReleaseDev:
       SWIFT_ACTIVE_COMPILATION_CONDITIONS: RELEASE_DEV
@@ -85,6 +91,12 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         ENABLE_PREVIEWS: YES
         SWIFT_STRICT_CONCURRENCY: minimal
+        # Declared Age Range and PermissionKit (the store age checks) exist from
+        # iOS 26, and the app starts at iOS 17: linked weakly, so an older iOS
+        # still launches the app, and every call sits behind #available.
+        OTHER_LDFLAGS: "$(inherited) -weak_framework DeclaredAgeRange -weak_framework PermissionKit -weak_framework _PermissionKit_UIKit"
+        # ship-languages.sh removes .lproj folders from the built product, which the script sandbox refuses.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
       configs:
         Debug:
           CODE_SIGN_ENTITLEMENTS: Note.entitlements
@@ -95,6 +107,10 @@ targets:
         # compiled-in hosts differ. See the project-level `configs:` note.
         ReleaseDev:
           CODE_SIGN_ENTITLEMENTS: Note.Release.entitlements
+    postBuildScripts:
+      - name: Ship only the released languages
+        script: '"${SRCROOT}/ship-languages.sh"'
+        basedOnDependencyAnalysis: false
     dependencies:
       - package: PingolinNoteSDK
         product: PingolinNoteSDK
@@ -132,6 +148,8 @@ targets:
       - path: App/Services/TrustBlocklist.swift
       # Whether the banner may show an address.
       - path: App/Services/EmailFormat.swift
+      # The language its requests name (Pingolin-Language), as the app's do.
+      - path: App/Services/AppLanguage.swift
       # The extension's own privacy manifest, at the root of the .appex: its
       # code reads the app group's UserDefaults, and the SDK it links reads
       # file metadata. Listed explicitly (and excluded from the folder above)
@@ -151,6 +169,12 @@ targets:
         # group. See NotificationExtension.entitlements.
         CODE_SIGN_ENTITLEMENTS: NotificationExtension/NotificationExtension.entitlements
         SWIFT_STRICT_CONCURRENCY: minimal
+        # ship-languages.sh removes .lproj folders from the built product, which the script sandbox refuses.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Ship only the released languages
+        script: '"${SRCROOT}/ship-languages.sh"'
+        basedOnDependencyAnalysis: false
     dependencies:
       # Seals and signs exactly as the page does (sealForRecipient,
       # signNoteShareWrap), and opens the note's key with the vault key.
@@ -183,6 +207,12 @@ targets:
         INFOPLIST_FILE: NoteShareExt/Info.plist
         CODE_SIGN_ENTITLEMENTS: NoteShareExt/NoteShareExt.entitlements
         SWIFT_STRICT_CONCURRENCY: minimal
+        # ship-languages.sh removes .lproj folders from the built product, which the script sandbox refuses.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Ship only the released languages
+        script: '"${SRCROOT}/ship-languages.sh"'
+        basedOnDependencyAnalysis: false
 
   NoteWidgets:
     type: app-extension
@@ -207,6 +237,12 @@ targets:
         INFOPLIST_FILE: NoteWidgets/Info.plist
         CODE_SIGN_ENTITLEMENTS: NoteWidgets/NoteWidgets.entitlements
         SWIFT_STRICT_CONCURRENCY: minimal
+        # ship-languages.sh removes .lproj folders from the built product, which the script sandbox refuses.
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+    postBuildScripts:
+      - name: Ship only the released languages
+        script: '"${SRCROOT}/ship-languages.sh"'
+        basedOnDependencyAnalysis: false
 
   NoteTests:
     type: bundle.unit-test

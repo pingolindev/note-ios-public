@@ -60,10 +60,10 @@ struct SingleNoteProvider: AppIntentTimelineProvider {
             date: Date(),
             note: NoteSnapshotEntry(
                 id: "placeholder",
-                title: "Shopping list",
+                title: String(localized: "Shopping list"),
                 updatedAt: Date(),
                 isPinned: false,
-                bodySnippet: "Milk, eggs, bread, coffee"
+                bodySnippet: String(localized: "Milk, eggs, bread, coffee")
             ),
             needsConfiguration: false,
             isSignedIn: true
@@ -139,7 +139,7 @@ struct SingleNoteWidgetView: View {
                         .font(.caption2)
                         .foregroundStyle(.orange)
                 }
-                Text(note.title.isEmpty ? "Untitled" : note.title)
+                Text(note.title.isEmpty ? String(localized: "Untitled") : note.title)
                     .font(.headline)
                     .lineLimit(1)
             }

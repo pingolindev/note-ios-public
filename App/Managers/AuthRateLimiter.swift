@@ -97,7 +97,7 @@ final class AuthRateLimiter {
             switch self {
             case .tooManyAttempts(let retryAfter):
                 let seconds = Int(retryAfter.rounded(.up))
-                return "Too many failed attempts. Try again in \(seconds)s."
+                return String(localized: "Too many failed attempts. Try again in \(seconds)s.")
             }
         }
     }

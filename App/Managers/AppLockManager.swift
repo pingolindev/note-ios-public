@@ -44,13 +44,13 @@ final class AppLockManager: ObservableObject {
         let ctx = LAContext()
         var error: NSError?
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            return "Passcode"
+            return String(localized: "Passcode")
         }
         switch ctx.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        case .opticID: return "Optic ID"
-        default: return "Passcode"
+        case .faceID: return String(localized: "Face ID")
+        case .touchID: return String(localized: "Touch ID")
+        case .opticID: return String(localized: "Optic ID")
+        default: return String(localized: "Passcode")
         }
     }
 
@@ -62,7 +62,7 @@ final class AppLockManager: ObservableObject {
     /// user proves they can pass the gate before we save the flag.
     func setEnabled(_ enabled: Bool) async {
         if enabled {
-            let ok = await prompt(reason: "Enable app lock")
+            let ok = await prompt(reason: String(localized: "Enable app lock"))
             guard ok else { return }
             config.appLockEnabled = true
             isLocked = false
@@ -122,7 +122,7 @@ final class AppLockManager: ObservableObject {
     /// Attempt to unlock. Called by the lock-screen "Unlock" button or
     /// auto-fired on .onAppear.
     func unlock() async {
-        let ok = await prompt(reason: "Unlock Note")
+        let ok = await prompt(reason: String(localized: "Unlock Note"))
         if ok {
             isLocked = false
             lastError = nil
@@ -132,7 +132,7 @@ final class AppLockManager: ObservableObject {
 
     private func prompt(reason: String) async -> Bool {
         let ctx = LAContext()
-        ctx.localizedFallbackTitle = "Use Passcode"
+        ctx.localizedFallbackTitle = String(localized: "Use Passcode")
         do {
             return try await ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
         } catch {

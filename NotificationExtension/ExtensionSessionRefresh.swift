@@ -71,6 +71,7 @@ enum ExtensionSessionRefresh {
         request.timeoutInterval = 8
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(refresh, forHTTPHeaderField: "X-Refresh-Token")
+        AppLanguage.addHeader(to: &request, hosts: [authBase])
         if let access = again.access, !access.isEmpty {
             request.setValue("Bearer \(access)", forHTTPHeaderField: "Authorization")
         }

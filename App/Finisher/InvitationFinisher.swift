@@ -116,13 +116,12 @@ enum InvitationFinisher {
         var kemSignature: String? = nil
     }
 
-    /// Post-quantum writers: whether shares finished against `apiBase` carry a seal beside the
-    /// classical box. On for the development servers, until writers are turned on for production.
-    /// Read from the API host because this file is also built into the notification extension,
-    /// which has no app configuration.
+    /// Post-quantum writers: whether shares finished against `apiBase`
+    /// carry a seal beside the classical box. On for every API host;
+    /// the host stays a parameter because this file is also built into
+    /// the notification extension, which has no app configuration.
     static func pqSealWritersEnabled(apiBase: String) -> Bool {
-        guard let host = URL(string: apiBase)?.host?.lowercased() else { return false }
-        return host == "pingolindev.com" || host.hasSuffix(".pingolindev.com")
+        true
     }
 
     /// What finishing one share came to. The page's five, and the two answers

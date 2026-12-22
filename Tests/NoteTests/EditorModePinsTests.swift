@@ -170,4 +170,21 @@ final class MetadataExtrasTests: XCTestCase {
         XCTAssertEqual(extras["blank"] as? String, "")
         XCTAssertTrue(extras["absent"] is NSNull)
     }
+
+    /// The account's default editor mode rides in the blob beside the pins
+    /// (Note web lib/defaultEditorMode). A rewrite from here, such as the pin
+    /// clean-up after a sync, keeps it as it was read.
+    func testARewriteKeepsTheAccountsDefaultEditorMode() throws {
+        let read: [String: Any] = [
+            "notebooks": [], "labelColors": [:], "notebookShares": [:],
+            "editorModes": ["note-a": "markdown"], "defaultEditorMode": "hybrid",
+        ]
+        var metadata = NotebookMetadata.empty
+        metadata.editorModes = [:]
+        let written = try NotebookMetadataStore.blob(metadata, keeping: NotebookMetadataStore.extrasFrom(read))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: written) as? [String: Any])
+        XCTAssertEqual(object["defaultEditorMode"] as? String, "hybrid")
+        // The pins are this build's to write: the struct's, not the copy read.
+        XCTAssertEqual((object["editorModes"] as? [String: String])?.isEmpty, true)
+    }
 }

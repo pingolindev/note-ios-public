@@ -89,22 +89,45 @@ enum WebAppDeviceState {
         /// Display-ready "version (build)". Carried here rather than read in
         /// `snapshot` so the snapshot stays pure and testable.
         let appVersion: String
+        /// A minor's Vermont answer on this device, which
+        /// the page prefers over the server's; nil for
+        /// anyone else, and then the snapshot leaves it out.
+        var vermont: Bool? = nil
+        /// The language the app's own screens show, as a BCP 47 tag: the page
+        /// shows the same one (note ui src/lib/i18n/language.ts, its cases in
+        /// shellLanguage.vectors.json). "en" when the app has none of the
+        /// person's languages, as its screens then are in English.
+        var language: String = "en"
+        /// The phone's region (Locale.current), for what depends
+        /// on where the person is rather than their language:
+        /// the report screen's child helpline. Nil leaves it
+        /// out, and the page reads navigator.languages instead.
+        var region: String? = nil
     }
 
     static func from(_ config: AppConfiguration) -> Device {
         Device(
             pushMode: config.pushDeliveryMode,
             appLockEnabled: config.appLockEnabled,
-            appVersion: "\(config.appVersion) (\(config.buildNumber))"
+            appVersion: "\(config.appVersion) (\(config.buildNumber))",
+            vermont: MinorPushes.storedSnapshotValue(),
+            language: shownLanguage(),
+            region: Locale.current.region?.identifier
         )
+    }
+
+    /// The localization iOS picked for this app from the person's languages
+    /// (Bundle.preferredLocalizations): the one its screens are in.
+    static func shownLanguage(_ bundle: Bundle = .main) -> String {
+        AppLanguage.tag(bundle.preferredLocalizations.first)
     }
 
     /// The snapshot itself: pure, so the unit test reads it directly.
     static func snapshot(_ device: Device) -> [String: Any] {
         let push: String
         switch device.pushMode {
-        case .apns: push = "Apple Push Notifications"
-        case .polling: push = "Polling"
+        case .apns: push = String(localized: "Apple Push Notifications")
+        case .polling: push = String(localized: "Polling")
         }
 
         // rows: [{id, label, value, section}]. The page renders them in this
@@ -145,14 +168,14 @@ enum WebAppDeviceState {
         // exactly. Values and user-facing wording may differ where they are
         // platform facts; the row id and section remain the shared contract.
         let rows: [[String: String]] = [
-            row(id: "security", label: "Security", value: "", section: sectionSecurity),
-            row(id: "push", label: "Push delivery", value: push, section: sectionNotifications),
-            row(id: "about", label: "About", value: device.appVersion, section: sectionAbout),
-            row(id: "diagnostics", label: "Diagnostics", value: "", section: sectionDiagnostics),
-            row(id: "account", label: "Delete account", value: "", section: sectionAccount),
+            row(id: "security", label: String(localized: "Security"), value: "", section: sectionSecurity),
+            row(id: "push", label: String(localized: "Push delivery"), value: push, section: sectionNotifications),
+            row(id: "about", label: String(localized: "About"), value: device.appVersion, section: sectionAbout),
+            row(id: "diagnostics", label: String(localized: "Diagnostics"), value: "", section: sectionDiagnostics),
+            row(id: "account", label: String(localized: "Delete account"), value: "", section: sectionAccount),
         ]
 
-        return [
+        var snapshot: [String: Any] = [
             "platform": "ios",
             "rows": rows,
             "sections": [
@@ -163,6 +186,13 @@ enum WebAppDeviceState {
                 "account": sectionAccount,
             ],
         ]
+        if let vermont = device.vermont { snapshot["vermont"] = vermont }
+        snapshot["language"] = device.language
+        if let region = device.region { snapshot["region"] = region }
+        // tel: and sms: links reach the system from this shell (WebShellModel
+        // `isPhoneLink`): the page may show the helpline's numbers as links.
+        snapshot["phoneLinks"] = true
+        return snapshot
     }
 
     /// The JS that assigns `window.__pingolinDevice`.

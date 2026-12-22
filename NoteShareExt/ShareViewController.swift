@@ -150,7 +150,7 @@ final class ShareViewController: UIViewController {
     /// An empty result is fine: `canSave` already allows a body-only save.
     static func title(supplied: String, url: URL?, body: String) -> String {
         if !supplied.isEmpty { return String(supplied.prefix(60)) }
-        if body.isEmpty, let url { return url.host ?? "Link" }
+        if body.isEmpty, let url { return url.host ?? String(localized: "Link") }
 
         // First line only, and only if it reads like a heading rather than the
         // start of a paragraph.
@@ -229,9 +229,9 @@ struct SharePromptView: View {
     /// Why a file will not come, in a few words.
     static func reason(_ skipped: String) -> String {
         switch skipped {
-        case "too-large": return "Over 100 MB"
-        case "too-many": return "Too many files"
-        default: return "Can't be read"
+        case "too-large": return String(localized: "Over 100 MB")
+        case "too-many": return String(localized: "Too many files")
+        default: return String(localized: "Can't be read")
         }
     }
 

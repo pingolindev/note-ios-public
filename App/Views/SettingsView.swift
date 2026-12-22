@@ -63,12 +63,12 @@ struct SettingsView: View {
     /// this reason.
     private var title: String {
         switch focus {
-        case WebAppDeviceState.sectionSecurity: return "Security"
-        case WebAppDeviceState.sectionNotifications: return "Notifications"
-        case WebAppDeviceState.sectionDiagnostics: return "Diagnostics"
-        case WebAppDeviceState.sectionAbout: return "About"
-        case WebAppDeviceState.sectionAccount: return "Account"
-        default: return "Settings"
+        case WebAppDeviceState.sectionSecurity: return String(localized: "Security")
+        case WebAppDeviceState.sectionNotifications: return String(localized: "Notifications")
+        case WebAppDeviceState.sectionDiagnostics: return String(localized: "Diagnostics")
+        case WebAppDeviceState.sectionAbout: return String(localized: "About")
+        case WebAppDeviceState.sectionAccount: return String(localized: "Account")
+        default: return String(localized: "Settings")
         }
     }
 
@@ -126,7 +126,7 @@ struct SettingsView: View {
                 // deep-linked into meaningfully by the page, and would put
                 // "Push delivery" under a heading that does not describe it.
                 if shows(WebAppDeviceState.sectionSecurity) {
-                    group("Security") {
+                    group(String(localized: "Security")) {
                         Toggle(isOn: $appLockToggle) {
                             Label("Require \(appLock.biometryLabel)", systemImage: "lock.fill")
                         }
@@ -177,7 +177,7 @@ struct SettingsView: View {
                                 Image(systemName: integrity.isJailbroken ? "exclamationmark.shield.fill" : "checkmark.shield.fill")
                                     .foregroundStyle(integrity.isJailbroken ? Color.a11yError : Color.a11ySuccess)
                                 VStack(alignment: .leading) {
-                                    Text(integrity.isJailbroken ? "Device integrity: compromised" : "Device integrity: OK")
+                                    Text(integrity.isJailbroken ? String(localized: "Device integrity: compromised") : String(localized: "Device integrity: OK"))
                                     if integrity.isJailbroken, let first = integrity.reasons.first {
                                         Text(first)
                                             .font(.caption2)
@@ -196,7 +196,7 @@ struct SettingsView: View {
                 }
 
                 if shows(WebAppDeviceState.sectionNotifications) {
-                    group("Notifications") {
+                    group(String(localized: "Notifications")) {
                         Picker("Push delivery", selection: $pushMode) {
                             ForEach(PushDeliveryMode.allCases, id: \.self) { mode in
                                 Text(mode.displayName).tag(mode)
@@ -295,7 +295,7 @@ struct SettingsView: View {
                 // the sheet can title each correctly instead of calling one of
                 // them by the other's name. Matches note-android's split.
                 if shows(WebAppDeviceState.sectionAbout) {
-                group("About") {
+                group(String(localized: "About")) {
                     LabeledContent("Version", value: "\(config.appVersion) (\(config.buildNumber))")
                     NavigationLink(destination: OpenSourceLicensesView()) {
                         Label("Open Source Licenses", systemImage: "doc.plaintext")
@@ -304,7 +304,7 @@ struct SettingsView: View {
                 }
 
                 if shows(WebAppDeviceState.sectionDiagnostics) {
-                group("Diagnostics") {
+                group(String(localized: "Diagnostics")) {
                     // The one diagnostic iOS has in Release. Without it this
                     // section would be empty outside DEBUG: a row on the
                     // panel opening a blank sheet, a dead end.
@@ -426,7 +426,10 @@ struct DeleteAccountSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var password: String = ""
-    @State private var confirmText: String = ""
+    /// The second deliberate act, as Note for Android and Track for iOS ask it:
+    /// the password, then a yes. No typed word: it would be an English word in
+    /// every language.
+    @State private var confirming = false
     @State private var isSubmitting = false
     @State private var errorMessage: String?
     /// Non-nil raises the credit question below: the account still holds
@@ -436,16 +439,17 @@ struct DeleteAccountSheet: View {
     /// Under "You still have credit", in place of the server's sentence (which
     /// named the amount): the same facts and the same two ways on (the Track
     /// iOS app's words).
-    nonisolated static let unspentCreditText = "Deleting your account destroys the credit on it, and it can't be returned "
-        + "afterwards. Write to help@support.pingolin.com to have it refunded first, or delete anyway."
+    nonisolated static var unspentCreditText: String {
+        String(localized: "Deleting your account destroys the credit on it, and it can't be returned afterwards. Write to help@support.pingolin.com to have it refunded first, or delete anyway.")
+    }
 
     /// The circles this account owns in Track go with it, for everyone in them:
     /// track's account deletion destroys owned circles outright, their history
     /// with them. Every delete screen says so before the button, in the same
     /// words as the portal and Android.
-    nonisolated static let ownedCirclesText = "Circles you own in Pingolin Track are deleted for everyone in them, "
-        + "along with all the location history they hold. To keep a circle going, transfer its ownership in "
-        + "Track first."
+    nonisolated static var ownedCirclesText: String {
+        String(localized: "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.")
+    }
 
     var body: some View {
         Form {
@@ -484,16 +488,6 @@ struct DeleteAccountSheet: View {
                     .accessibilityIdentifier("delete-account-password")
             }
 
-            Section {
-                TextField("Type DELETE to confirm", text: $confirmText)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.characters)
-                    .disabled(isSubmitting)
-                    .accessibilityIdentifier("delete-account-confirm")
-            } footer: {
-                Text("Belt-and-braces guard against accidental taps.")
-            }
-
             if let err = errorMessage {
                 Section {
                     Label(err, systemImage: "exclamationmark.triangle")
@@ -503,19 +497,25 @@ struct DeleteAccountSheet: View {
 
             Section {
                 Button(role: .destructive) {
-                    Task { await submit() }
+                    confirming = true
                 } label: {
                     HStack {
                         if isSubmitting {
                             ProgressView().padding(.trailing, 4)
                         }
-                        Text(isSubmitting ? "Deleting…" : "Delete My Account")
+                        Text(isSubmitting ? String(localized: "Deleting…") : String(localized: "Delete My Account"))
                     }
                     .frame(maxWidth: .infinity)
                 }
                 .disabled(!canSubmit)
                 .accessibilityIdentifier("delete-account-submit")
             }
+        }
+        .alert("Delete Account", isPresented: $confirming) {
+            Button("Delete", role: .destructive) { Task { await submit() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This cannot be undone.")
         }
         .navigationTitle("Delete Account")
         // Nothing has been deleted yet. "Keep my credit" is the cancel role so
@@ -547,7 +547,7 @@ struct DeleteAccountSheet: View {
 
     private var canSubmit: Bool {
         guard !isSubmitting else { return false }
-        return !password.isEmpty && confirmText == "DELETE"
+        return !password.isEmpty
     }
 
     private func submit(forfeitCredit: Bool = false) async {

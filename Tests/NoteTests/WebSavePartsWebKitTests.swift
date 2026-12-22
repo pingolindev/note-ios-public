@@ -123,9 +123,10 @@ final class WebSavePartsWebKitTests: XCTestCase {
         XCTAssertTrue(batch.finish())
 
         var doneCount = 0
+        var doneBatch: String?
         let handler = WebSavePartsHandler(
             origin: origin, dir: base.appendingPathComponent("parts", isDirectory: true), shareDir: base,
-            sharedRoot: sharedRoot, onSharedDone: { doneCount += 1 }, onFile: { _ in }
+            sharedRoot: sharedRoot, onSharedDone: { doneCount += 1; doneBatch = $0 }, onFile: { _ in }
         )
         let controller = WKUserContentController()
         controller.addUserScript(WKUserScript(
@@ -186,6 +187,7 @@ final class WebSavePartsWebKitTests: XCTestCase {
         }
         XCTAssertEqual(got["sum"] as? Int, sum)
         XCTAssertEqual(doneCount, 1, "letting go of the share opens the next one")
+        XCTAssertEqual(doneBatch, batch.id, "naming the share the page has, which leaves the queue")
         XCTAssertNil(SharedInFiles.list(batch.id, root: sharedRoot), "and the copy is gone")
     }
 

@@ -530,12 +530,16 @@ final class SyncService {
 }
 
 private extension DecodedNote {
-    /// Append a "(conflict copy)" marker to the note's title so the forked copy
-    /// is recognisable in the list. Mirrors android
-    /// NoteRepository.withConflictTitle (blank title → "Conflict copy").
+    /// Append a "(conflict copy)" marker to the note's title so
+    /// the forked copy is recognisable in the list. Mirrors
+    /// android NoteRepository.withConflictTitle (blank title →
+    /// "Conflict copy"). Written in the language the app shows,
+    /// in the words Note for Android and Note web write.
     func withConflictTitle() -> DecodedNote {
         let base = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newTitle = base.isEmpty ? "Conflict copy" : "\(title) (conflict copy)"
+        let newTitle = base.isEmpty
+            ? String(localized: "Conflict copy")
+            : String(localized: "\(title) (conflict copy)")
         return DecodedNote(
             title: newTitle,
             body: body,

@@ -154,6 +154,7 @@ struct FinisherAPI {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        AppLanguage.addHeader(to: &request, hosts: [base])
         if let body {
             guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
             request.httpBody = data

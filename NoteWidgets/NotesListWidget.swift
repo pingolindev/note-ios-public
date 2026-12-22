@@ -44,13 +44,16 @@ struct NotesListEntry: TimelineEntry {
 }
 
 struct NotesListProvider: TimelineProvider {
+    /// A sample row's title in the widget gallery.
+    static func sampleTitle(_ number: Int) -> String { String(localized: "Note title \(number)") }
+
     func placeholder(in context: Context) -> NotesListEntry {
         NotesListEntry(
             date: Date(),
             entries: (0..<4).map {
                 NoteSnapshotEntry(
                     id: "placeholder-\($0)",
-                    title: "Note title \($0 + 1)",
+                    title: Self.sampleTitle($0 + 1),
                     updatedAt: Date().addingTimeInterval(-Double($0) * 3600),
                     isPinned: $0 == 0
                 )
@@ -159,7 +162,7 @@ struct NotesListWidgetView: View {
                                     .font(.caption2)
                                     .foregroundStyle(.orange)
                             }
-                            Text(row.title.isEmpty ? "Untitled" : row.title)
+                            Text(row.title.isEmpty ? String(localized: "Untitled") : row.title)
                                 .font(.subheadline)
                                 .lineLimit(1)
                             Spacer(minLength: 0)
@@ -179,9 +182,9 @@ struct NotesListWidgetView: View {
             Image(systemName: entry.isSignedIn ? "note.text.badge.plus" : "person.crop.circle.badge.questionmark")
                 .font(.largeTitle)
                 .foregroundStyle(Color.brandAccent)
-            Text(entry.isSignedIn ? "No notes yet" : "Not signed in")
+            Text(entry.isSignedIn ? String(localized: "No notes yet") : String(localized: "Not signed in"))
                 .font(.subheadline.weight(.semibold))
-            Text(entry.isSignedIn ? "Tap to add one" : "Open Note to sign in")
+            Text(entry.isSignedIn ? String(localized: "Tap to add one") : String(localized: "Open Note to sign in"))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

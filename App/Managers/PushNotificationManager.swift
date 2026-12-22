@@ -43,6 +43,8 @@ final class PushNotificationManager: NSObject, ObservableObject {
     /// after it's been displayed.
     static let categoryShare = "share"
     static let categoryReminder = "reminder"
+    /// A card on a board was given to this person: a tap opens the note.
+    static let categoryBoardCard = "board_card"
 
     override private init() {
         super.init()
@@ -95,25 +97,44 @@ final class PushNotificationManager: NSObject, ObservableObject {
     func register(deviceToken: Data) async {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
 
-        if let existing = UserDefaults.standard.string(forKey: Self.lastPushedTokenKey), existing == hex {
+        // The same token again registers only when a
+        // minor's Vermont answer has something new to say.
+        if let existing = UserDefaults.standard.string(forKey: Self.lastPushedTokenKey), existing == hex,
+           !MinorPushes.shared.reportPending {
             return
         }
+        _ = await send(token: hex)
+    }
 
+    /// A change of a minor's Vermont answer, sent by registering again with the
+    /// token already registered. False when there is no registration to carry
+    /// it (polling, or no token yet): the next registration carries it.
+    func reregister(vermont: Bool) async -> Bool {
+        guard AppConfiguration.shared.pushDeliveryMode == .apns,
+              let hex = UserDefaults.standard.string(forKey: Self.lastPushedTokenKey) else { return false }
+        return await send(token: hex)
+    }
+
+    private func send(token hex: String) async -> Bool {
         guard let deviceId = AuthManager.shared.deviceId else {
-            return
+            return false
         }
-
+        let vermont = MinorPushes.shared.registrationValue()
         do {
             try await api.registerAPNs(
                 deviceId: deviceId,
                 apnsToken: hex,
                 bundleId: Bundle.main.bundleIdentifier ?? "com.pingolin.note",
-                appVersion: AppConfiguration.shared.appVersion
+                appVersion: AppConfiguration.shared.appVersion,
+                vermont: vermont
             )
             UserDefaults.standard.set(hex, forKey: Self.lastPushedTokenKey)
+            MinorPushes.shared.registered(vermont: vermont)
             lastError = nil
+            return true
         } catch {
             lastError = "Push registration failed: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -135,11 +156,11 @@ final class PushNotificationManager: NSObject, ObservableObject {
 
     /// What a push asks this device to do. The note server's dispatcher
     /// always sends `type: "tickle"` and carries the event in `kind`
-    /// ("reminder", "share", "notebook_share" or "sync"), so `kind` is read
-    /// first, as on Android (`when (kind ?: type)`); `type` only covers a
-    /// sender that sets no kind. Reading `type` first would send every push
-    /// to the reminder check: no share banner would show, and "sync" would
-    /// pull nothing.
+    /// ("reminder", "share", "notebook_share", "board_card" or "sync"),
+    /// so `kind` is read first, as on Android (`when (kind ?: type)`);
+    /// `type` only covers a sender that sets no kind. Reading `type`
+    /// first would send every push to the reminder check: no share
+    /// banner would show, and "sync" would pull nothing.
     ///
     /// The payload is the server's word, so only the kind and an id-shaped
     /// `refId` are taken from it; everything else comes through the normal
@@ -154,6 +175,10 @@ final class PushNotificationManager: NSObject, ObservableObject {
         /// invitation left (`InvitationFinisher`). On iOS it is a visible
         /// alert, which the notification extension handles first.
         case finishShares
+        /// Someone gave this person a card on a board in a note (the page's
+        /// boards; note-workers' `Kind::BoardCard`). `refId` is the note, and
+        /// the push says nothing else: the words are the app's own.
+        case boardCard(refId: String?)
         case reminder
         case ignored
     }
@@ -168,6 +193,7 @@ final class PushNotificationManager: NSObject, ObservableObject {
         case "sync": return .sync
         case "identities": return .identities
         case .some(FinishPush.kind): return .finishShares
+        case "board_card": return .boardCard(refId: refId)
         case "reminder", "tickle": return .reminder
         default: return .ignored
         }
@@ -190,11 +216,11 @@ final class PushNotificationManager: NSObject, ObservableObject {
 
         switch event {
         case .share(let refId):
-            await presentShareBanner(refId: refId, title: "New note shared with you", body: "Tap to open Shared with me")
+            await presentShareBanner(refId: refId, title: String(localized: "New note shared with you"), body: String(localized: "Tap to open Shared with me"))
             NotificationCenter.default.post(name: .pushReceivedShare, object: refId)
             return .newData
         case .notebookShare(let refId):
-            await presentShareBanner(refId: refId, title: "New notebook shared with you", body: "Tap to accept or decline it")
+            await presentShareBanner(refId: refId, title: String(localized: "New notebook shared with you"), body: String(localized: "Tap to accept or decline it"))
             NotificationCenter.default.post(name: .pushReceivedShare, object: refId)
             return .newData
         case .sync:
@@ -214,6 +240,9 @@ final class PushNotificationManager: NSObject, ObservableObject {
             // The alert reached the running app. The extension ran for it too;
             // whatever it left (or could not do) is tried here.
             await Self.run({ _ = await InAppFinisher.run(until: Date().addingTimeInterval(20)) }, waitingAtMost: 22)
+            return .newData
+        case .boardCard(let refId):
+            await presentBoardCardBanner(refId: refId)
             return .newData
         case .identities:
             // Nothing is read from the push. The re-check is the normal
@@ -261,6 +290,9 @@ final class PushNotificationManager: NSObject, ObservableObject {
             NotificationCenter.default.post(name: .pushOpenInbox, object: refId)
         case Self.categoryReminder:
             NotificationCenter.default.post(name: .pushOpenNote, object: refId)
+        case Self.categoryBoardCard:
+            // The board's note; without one (never from the dispatcher) the app just opens.
+            NotificationCenter.default.post(name: .pushOpenNote, object: refId)
         default:
             // Unknown category: best effort, surface as a tickle event so
             // the active tab refreshes if it cares.
@@ -281,10 +313,20 @@ final class PushNotificationManager: NSObject, ObservableObject {
             intentIdentifiers: [],
             options: []
         )
-        UNUserNotificationCenter.current().setNotificationCategories([share, reminder])
+        let boardCard = UNNotificationCategory(
+            identifier: Self.categoryBoardCard,
+            actions: [],
+            intentIdentifiers: [],
+            options: []
+        )
+        UNUserNotificationCenter.current().setNotificationCategories([share, reminder, boardCard])
     }
 
+    /// The app's own banners follow a minor's Vermont rules:
+    /// shares only when turned on and never in the night; a
+    /// reminder turned on that falls in the night shows at 06:01.
     private func presentShareBanner(refId: String?, title: String, body: String) async {
+        guard MinorPushes.shared.post(.sharedNotes) == .asIs else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
@@ -299,18 +341,54 @@ final class PushNotificationManager: NSObject, ObservableObject {
         try? await UNUserNotificationCenter.current().add(request)
     }
 
-    private func presentReminderBanner(count: Int) async {
+    /// "A card was assigned to you", opening the note. Under the same rules as a
+    /// share banner: the server sends it under the shared-notes preference, and
+    /// for a Vermont minor it is the `shared_notes` kind. One banner a board:
+    /// another card on the same board replaces it.
+    private func presentBoardCardBanner(refId: String?) async {
+        guard MinorPushes.shared.post(.sharedNotes) == .asIs else { return }
         let content = UNMutableNotificationContent()
-        content.title = count == 1 ? "Reminder" : "\(count) reminders"
-        content.body = "Tap to view your notes"
+        content.title = String(localized: "A card was assigned to you")
+        content.body = String(localized: "Tap to open the board")
+        content.sound = .default
+        content.categoryIdentifier = Self.categoryBoardCard
+        if let refId { content.userInfo = ["refId": refId] }
+        let request = UNNotificationRequest(
+            identifier: Self.boardCardIdentifier(refId: refId),
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    /// The banner's identifier: one a board (ids compared in one case).
+    nonisolated static func boardCardIdentifier(refId: String?) -> String {
+        let board = refId?.lowercased() ?? "app"
+        return "board-card-\(board)"
+    }
+
+    private func presentReminderBanner(count: Int) async {
+        let post = MinorPushes.shared.post(.reminders)
+        if post == .never { return }
+        let content = UNMutableNotificationContent()
+        content.title = count == 1 ? String(localized: "Reminder") : String(localized: "\(count) reminders")
+        content.body = String(localized: "Tap to view your notes")
         content.sound = .default
         content.categoryIdentifier = Self.categoryReminder
         let request = UNNotificationRequest(
             identifier: "reminder-\(UUID().uuidString)",
             content: content,
-            trigger: nil
+            trigger: Self.trigger(for: post)
         )
         try? await UNUserNotificationCenter.current().add(request)
+    }
+
+    /// The trigger for a banner the Vermont rules let through: at once, or at
+    /// the time they hold it until.
+    nonisolated static func trigger(for post: MinorPushRules.Post) -> UNNotificationTrigger? {
+        guard case .at(let date) = post else { return nil }
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
     }
 
     private func fetchPendingReminderCount() async -> Int {

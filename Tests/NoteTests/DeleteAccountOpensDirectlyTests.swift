@@ -49,4 +49,31 @@ final class DeleteAccountOpensDirectlyTests: XCTestCase {
         let screen = settings.components(separatedBy: "struct DeleteAccountSheet: View {").dropFirst().first ?? ""
         XCTAssertTrue(screen.contains("Button(\"Cancel\") { dismiss() }"))
     }
+
+    /// No typed word: "DELETE" would be an English word in every language.
+    /// The password, then a yes in an alert, as Note for Android and Track
+    /// for iOS ask; the button is ready once a password is in.
+    func testTheDeleteScreenAsksForThePasswordThenAYesAndNoTypedWord() throws {
+        let settings = try source("App/Views/SettingsView.swift")
+        let screen = settings.components(separatedBy: "struct DeleteAccountSheet: View {").dropFirst().first ?? ""
+        XCTAssertFalse(screen.contains("DELETE"), "no typed word")
+        XCTAssertFalse(screen.contains("confirmText"))
+        XCTAssertTrue(screen.contains("SecureField(\"Your account password\", text: $password)"))
+        XCTAssertTrue(screen.contains("return !password.isEmpty\n"), "ready once a password is in")
+        // Whitespace aside, so the indentation of the source does not matter.
+        func squeezed(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+        XCTAssertTrue(squeezed(screen).contains(squeezed("""
+            Button(role: .destructive) {
+                confirming = true
+            } label:
+            """)), "the button asks first")
+        XCTAssertTrue(squeezed(screen).contains(squeezed("""
+            .alert("Delete Account", isPresented: $confirming) {
+                Button("Delete", role: .destructive) { Task { await submit() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This cannot be undone.")
+            }
+            """)), "and the yes deletes")
+    }
 }

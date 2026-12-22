@@ -122,6 +122,9 @@ final class PollingPushManager {
     /// away).
     func runPoll() async -> Bool {
         guard AuthManager.shared.isAuthenticated else { return true }
+        // A minor's Vermont answer, with the
+        // background work, at most every half hour.
+        await MinorPushes.shared.refresh()
         await checkRemindersAndNotify()
         await checkSharesInboxAndNotify()
         return true
@@ -136,19 +139,24 @@ final class PollingPushManager {
             for r in reminders {
                 guard let trigger = ReminderManager.parseTriggerAt(r.triggerAt),
                       trigger <= Date() else { continue }
+                // A minor in Vermont: only with
+                // reminders turned on, and one due
+                // in the night shows at 06:01.
+                let post = MinorPushes.shared.post(.reminders)
+                if post == .never { continue }
                 // For each due reminder, post a banner. UNNotificationRequest
                 // deduplicates on identifier, so re-running the poll is
                 // harmless.
                 let content = UNMutableNotificationContent()
-                content.title = "Reminder"
-                content.body = "You have a pending reminder."
+                content.title = String(localized: "Reminder")
+                content.body = String(localized: "You have a pending reminder.")
                 content.sound = .default
                 content.categoryIdentifier = PushNotificationManager.categoryReminder
                 content.userInfo = ["refId": r.itemId]
                 let req = UNNotificationRequest(
                     identifier: "polling-reminder-\(r.id)",
                     content: content,
-                    trigger: nil
+                    trigger: PushNotificationManager.trigger(for: post)
                 )
                 try? await UNUserNotificationCenter.current().add(req)
             }
@@ -164,12 +172,15 @@ final class PollingPushManager {
             let inbox = try await APIService.shared.listInbox()
             let knownIDs = Set(UserDefaults.standard.stringArray(forKey: Self.lastSeenSharesKey) ?? [])
             let newShares = inbox.filter { !knownIDs.contains($0.shareId) }
-            if !newShares.isEmpty {
+            // A minor in Vermont: only with shared notes turned
+            // on, and never in the night; what isn't shown is
+            // dropped, as the server drops a held push.
+            if !newShares.isEmpty, MinorPushes.shared.post(.sharedNotes) == .asIs {
                 let content = UNMutableNotificationContent()
                 content.title = newShares.count == 1
-                    ? "New note shared with you"
-                    : "\(newShares.count) new shares"
-                content.body = "Tap to open Shared with me"
+                    ? String(localized: "New note shared with you")
+                    : String(localized: "\(newShares.count) new shares")
+                content.body = String(localized: "Tap to open Shared with me")
                 content.sound = .default
                 content.categoryIdentifier = PushNotificationManager.categoryShare
                 let req = UNNotificationRequest(

@@ -1,0 +1,592 @@
+[
+ {
+  "file": "App/Configuration.swift",
+  "text": "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ._-",
+  "why": "an Info.plist key or a set of characters, not words"
+ },
+ {
+  "file": "App/Configuration.swift",
+  "text": "CFBundleShortVersionString",
+  "why": "an Info.plist key or a set of characters, not words"
+ },
+ {
+  "file": "App/Configuration.swift",
+  "text": "CFBundleVersion",
+  "why": "an Info.plist key or a set of characters, not words"
+ },
+ {
+  "file": "App/Configuration.swift",
+  "text": "Note/\\(appVersion) urlsession",
+  "why": "the anonymous User-Agent header"
+ },
+ {
+  "file": "App/Finisher/FinisherAPI.swift",
+  "text": "Bearer \\(token)",
+  "why": "an HTTP header value"
+ },
+ {
+  "file": "App/Finisher/FinisherStores.swift",
+  "text": "FinishInvitations",
+  "why": "a store name"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": ", no account \\(report.noAccount)",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": ", stopped: \\($0)",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "finished \\(report.finished.count)",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "not an account id",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "out of time",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the account signed in here changed",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the app keeps no copy of the page's pins for this account",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the copy of the page's pins could not be read",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the copy of the page's pins does not parse",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the directory did not answer",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the directory's keys are not keys",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the kept pin is a conflict",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the key differs from the kept pin",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the key differs from the one sealed to before",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the list of unfinished shares could not be read",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the page kept no record of its pins",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the plan does not include sharing",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Finisher/InvitationFinisher.swift",
+  "text": "the seals kept here could not be read",
+  "why": "the finisher's report for the log, never shown"
+ },
+ {
+  "file": "App/Local/DecryptedItem.swift",
+  "text": "cached copy unavailable",
+  "why": "an internal decrypt error, never shown"
+ },
+ {
+  "file": "App/Managers/AuthManager.swift",
+  "text": "Argon2id KDF failed",
+  "why": "VaultDerivationError, logged only: the sign-in screens show their own line"
+ },
+ {
+  "file": "App/Managers/AuthManager.swift",
+  "text": "BLAKE2b-keyed hash failed",
+  "why": "VaultDerivationError, logged only: the sign-in screens show their own line"
+ },
+ {
+  "file": "App/Managers/AuthManager.swift",
+  "text": "Failed to decrypt master key (wrong password?)",
+  "why": "VaultDerivationError, logged only: the sign-in screens show their own line"
+ },
+ {
+  "file": "App/Managers/AuthManager.swift",
+  "text": "Failed to decrypt sharing private key",
+  "why": "VaultDerivationError, logged only: the sign-in screens show their own line"
+ },
+ {
+  "file": "App/Managers/AuthManager.swift",
+  "text": "Vault key base64 encoding failed",
+  "why": "VaultDerivationError, logged only: the sign-in screens show their own line"
+ },
+ {
+  "file": "App/Managers/AuthManager.swift",
+  "text": "kdf_salt not valid base64",
+  "why": "VaultDerivationError, logged only: the sign-in screens show their own line"
+ },
+ {
+  "file": "App/Managers/PushNotificationManager.swift",
+  "text": "APNs registration failed: \\(error.localizedDescription)",
+  "why": "lastError, kept for diagnosis and never shown"
+ },
+ {
+  "file": "App/Managers/PushNotificationManager.swift",
+  "text": "Notifications request failed: \\(error.localizedDescription)",
+  "why": "lastError, kept for diagnosis and never shown"
+ },
+ {
+  "file": "App/Managers/PushNotificationManager.swift",
+  "text": "Push registration failed: \\(error.localizedDescription)",
+  "why": "lastError, kept for diagnosis and never shown"
+ },
+ {
+  "file": "App/Managers/StoreKitManager.swift",
+  "text": "— check the Paid Applications agreement and that each SKU is at least Ready to Submit",
+  "why": "part of a print() line"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "invalid request",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "not cleared",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "not kept",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "not this account",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "origin not allowed",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "sender mismatch",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "signed out",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "signing unavailable",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Managers/WebKeyBridge.swift",
+  "text": "unknown op",
+  "why": "an error code of the key bridge's protocol with the page"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "Bearer \\(accessToken)",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "Bearer \\(newToken)",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "Bearer \\(token)",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "Invalid response",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "No access token",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "Request failed",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "The session refresh got no answer",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "X-Refresh-Token",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/APIService.swift",
+  "text": "not yet valid",
+  "why": "an HTTP header, a server text match or an internal error message"
+ },
+ {
+  "file": "App/Services/AppLanguage.swift",
+  "text": "Pingolin-Language",
+  "why": "an HTTP header name"
+ },
+ {
+  "file": "App/Services/BackupExport.swift",
+  "text": "Notebooks, label colours and editor pins could not be read, so they are not in this backup.",
+  "why": "no caller in the app (the page writes backups)"
+ },
+ {
+  "file": "App/Services/BackupRestore.swift",
+  "text": "Couldn't read that file: \\(why)",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/BackupRestore.swift",
+  "text": "That backup is encrypted. Enter its passphrase to restore it.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/BackupRestore.swift",
+  "text": "That backup was written by a newer version of Pingolin (format \\(v)). Update the app, then restore it.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/BackupRestore.swift",
+  "text": "That file is not a Pingolin Note backup.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/DocumentScanner.swift",
+  "text": "yyyy-MM-dd HH.mm",
+  "why": "a date format"
+ },
+ {
+  "file": "App/Services/EditorModePins.swift",
+  "text": "Hybrid",
+  "why": "NoteEditorMode.label has no caller (the page names the modes)"
+ },
+ {
+  "file": "App/Services/EditorModePins.swift",
+  "text": "Markdown",
+  "why": "NoteEditorMode.label has no caller (the page names the modes)"
+ },
+ {
+  "file": "App/Services/EditorModePins.swift",
+  "text": "Preview",
+  "why": "NoteEditorMode.label has no caller (the page names the modes)"
+ },
+ {
+  "file": "App/Services/JailbreakDetector.swift",
+  "text": "FridaGadget",
+  "why": "a library name looked for"
+ },
+ {
+  "file": "App/Services/JailbreakDetector.swift",
+  "text": "MobileLoader",
+  "why": "a library name looked for"
+ },
+ {
+  "file": "App/Services/JailbreakDetector.swift",
+  "text": "MobileSubstrate",
+  "why": "a library name looked for"
+ },
+ {
+  "file": "App/Services/JailbreakDetector.swift",
+  "text": "SubstrateLoader",
+  "why": "a library name looked for"
+ },
+ {
+  "file": "App/Services/JailbreakDetector.swift",
+  "text": "TweakInject",
+  "why": "a library name looked for"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "AEAD decrypt failed (key/ciphertext mismatch)",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "AEAD encrypt failed",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "Base64 encoding failed",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "Failed to unwrap per-item content key with vault key",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "Sealed-box decryption failed (wrong key?)",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "Sharing private key is not 32 bytes",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "Unsupported JSON value",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteCrypto.swift",
+  "text": "Vault key not valid base64",
+  "why": "a crypto error, logged only"
+ },
+ {
+  "file": "App/Services/NoteGenFloorStore.swift",
+  "text": "item owners",
+  "why": "a name in a log line"
+ },
+ {
+  "file": "App/Services/NoteGenFloorStore.swift",
+  "text": "item owners",
+  "why": "a name in a log line"
+ },
+ {
+  "file": "App/Services/NotebookMetadataStore.swift",
+  "text": "Encode failed",
+  "why": "an internal error"
+ },
+ {
+  "file": "App/Services/PreviousIdentityLoader.swift",
+  "text": "\\(rows.filter { $0.appSealedPrivateKeyV2 != nil }.count) v2 blob(s), union \\(union.count), ",
+  "why": "part of a log line"
+ },
+ {
+  "file": "App/Services/PreviousIdentityLoader.swift",
+  "text": "identities \\(before.identities)→\\(after.identities), ",
+  "why": "part of a log line"
+ },
+ {
+  "file": "App/Services/PreviousIdentityLoader.swift",
+  "text": "signing keys \\(before.signingKeys)→\\(after.signingKeys), vault keys \\(vaultBefore)→\\(keys.count)",
+  "why": "part of a log line"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Checking…",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Couldn't check your recovery address. Open your account settings to see it.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Needs verifying",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Not set up",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Recovery is managed in your Pingolin account settings.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Set up",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "Without one, losing access to your primary email means losing the account. Add one now — it can't be added once you're locked out.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "\\(address) can receive a password reset link if you lose access to your primary email.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/RecoveryEmailStatus.swift",
+  "text": "\\(address) hasn't been confirmed yet, so it can't receive a reset link. Open the link we emailed to that address.",
+  "why": "no caller in the app (tests only)"
+ },
+ {
+  "file": "App/Services/SenderKeyPinStore.swift",
+  "text": "not an ML-DSA-65 key",
+  "why": "a refusal reason for the log, never shown"
+ },
+ {
+  "file": "App/Services/SenderKeyPinStore.swift",
+  "text": "the account statement does not verify for the pinned keys",
+  "why": "a refusal reason for the log, never shown"
+ },
+ {
+  "file": "App/Services/SenderKeyPinStore.swift",
+  "text": "the contact is not pinned",
+  "why": "a refusal reason for the log, never shown"
+ },
+ {
+  "file": "App/Services/SenderKeyPinStore.swift",
+  "text": "the keys served differ from the pinned ones",
+  "why": "a refusal reason for the log, never shown"
+ },
+ {
+  "file": "App/Services/SharesInboxStore.swift",
+  "text": "no sharing keys",
+  "why": "an internal error"
+ },
+ {
+  "file": "App/Services/SharesInboxStore.swift",
+  "text": "share missing wrapped_key",
+  "why": "an internal error"
+ },
+ {
+  "file": "App/StoreAge/StoreAgeMarksFile.swift",
+  "text": "StoreAge",
+  "why": "a folder name in the app container"
+ },
+ {
+  "file": "App/Views/OpenSourceLicensesView.swift",
+  "text": "THIRD_PARTY_LICENSES-mobile-sdk",
+  "why": "a bundled file name"
+ },
+ {
+  "file": "App/Views/WebShellDataStore.swift",
+  "text": "Cookies",
+  "why": "a folder name in the app container"
+ },
+ {
+  "file": "App/Views/WebShellDataStore.swift",
+  "text": "HTTPStorages",
+  "why": "a folder name in the app container"
+ },
+ {
+  "file": "App/Views/WebShellDataStore.swift",
+  "text": "WebKit",
+  "why": "a folder name in the app container"
+ },
+ {
+  "file": "App/Views/WebShellView.swift",
+  "text": ")://\\(url.host ?? ",
+  "why": "a cookie header or the pieces of an address"
+ },
+ {
+  "file": "App/Views/WebShellView.swift",
+  "text": ")://\\(url.host ?? ",
+  "why": "a cookie header or the pieces of an address"
+ },
+ {
+  "file": "App/Views/WebShellView.swift",
+  "text": "Set-Cookie",
+  "why": "a cookie header or the pieces of an address"
+ },
+ {
+  "file": "App/Views/WebShellView.swift",
+  "text": "\\(url.scheme ?? ",
+  "why": "a cookie header or the pieces of an address"
+ },
+ {
+  "file": "App/Views/WebShellView.swift",
+  "text": "\\(url.scheme ?? ",
+  "why": "a cookie header or the pieces of an address"
+ },
+ {
+  "file": "NoteShareExt/ShareViewController.swift",
+  "text": "User cancelled",
+  "why": "the error handed to iOS when the person cancels, never shown"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "another pass is running",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "no app group",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "no session",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "not signed in",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "the app has not run since this account signed in",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "the keys could not be read",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "the session token has run out",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/BackgroundFinish.swift",
+  "text": "the token is for another account",
+  "why": "the extension's reason to stop, for the log"
+ },
+ {
+  "file": "NotificationExtension/ExtensionPreviousVaultKeys.swift",
+  "text": "Bearer \\(token)",
+  "why": "an HTTP header value"
+ },
+ {
+  "file": "NotificationExtension/ExtensionSessionRefresh.swift",
+  "text": "Bearer \\(access)",
+  "why": "an HTTP header value"
+ }
+]

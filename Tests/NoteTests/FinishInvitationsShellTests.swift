@@ -864,6 +864,8 @@ final class FinishInvitationsShellTests: XCTestCase {
         XCTAssertEqual(request.url?.absoluteString, "https://api-auth.test/api/v1/auth/refresh")
         XCTAssertEqual(request.httpMethod, "POST")
         XCTAssertEqual(request.value(forHTTPHeaderField: "X-Refresh-Token"), "refresh-1")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Pingolin-Language"), AppLanguage.current,
+                       "the extension's own requests name the language too")
         XCTAssertEqual(request.httpBody, Data("{}".utf8))
         XCTAssertEqual(pair.writes.map { $0.1 }, ["refresh-2"])
 

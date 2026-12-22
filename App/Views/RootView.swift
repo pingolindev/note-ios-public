@@ -23,6 +23,8 @@ struct RootView: View {
     /// Watched for `pageReady`, so the splash can hold until the web app has
     /// actually painted rather than being dismissed on the auth result.
     @ObservedObject private var shell = WebShellModel.shared
+    /// The store age checks' two screens, which stand in place of the notes.
+    @ObservedObject private var storeAge = StoreAgeCheck.shared
     @Environment(\.scenePhase) private var scenePhase
 
     /// Neutral "app opening" cover. The app icon rather than a bare spinner, so
@@ -51,7 +53,18 @@ struct RootView: View {
             // behind the getMe() round trip. The splash below is still shown
             // (as an overlay, until the page actually paints), so the wait
             // does useful work without showing.
-            if authManager.isAuthenticated {
+            if authManager.isAuthenticated, let held = storeAge.held {
+                // The App Store says the person is younger
+                // than this account: no notes until they
+                // move it down or sign out. The page, if
+                // loaded, stays out of the window meanwhile.
+                StoreAgeScreen(held: held)
+            } else if storeAge.parentNeeded {
+                // A significant change waits for a parent's
+                // consent: the whole app, signed in or not, since
+                // the consent belongs to the Apple Account.
+                ParentNeededScreen()
+            } else if authManager.isAuthenticated {
                 // The single-store shell: the web app carries notes, inbox
                 // and sharing; native keeps login, app lock, settings,
                 // widgets and the share extension. Mirrors note-android's
@@ -75,12 +88,14 @@ struct RootView: View {
             // page, it is one continuous "app opening" state through to real
             // content. `.zIndex` below LockScreenView so app lock still wins.
             //
-            // `loadFailed` MUST be part of the condition. `pageReady` is only
-            // ever set from didFinish, so a navigation that fails instead of
-            // finishing leaves it false forever, and this cover would then sit
-            // on top of the retry view the shell renders for exactly that case
-            // (WebShellView's `if model.loadFailed`), with no way out.
-            if authManager.isAuthenticated && !shell.pageReady && !shell.loadFailed {
+            // `loadFailed` MUST be part of the condition. `pageReady` is
+            // only ever set from didFinish, so a navigation that fails
+            // instead of finishing leaves it false forever, and this cover
+            // would then sit on top of the retry view the shell renders for
+            // exactly that case (WebShellView's `if model.loadFailed`),
+            // with no way out. Not over the store age screens, which are
+            // native and stand in place of the page.
+            if authManager.isAuthenticated && !storeAge.holdsApp && !shell.pageReady && !shell.loadFailed {
                 sessionSplash
                     .transition(.opacity)
                     .zIndex(0.5)

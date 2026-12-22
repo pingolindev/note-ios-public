@@ -1,0 +1,538 @@
+{
+ "about": "Wordings that were checked and corrected, and must stay so. LocalizationTests fails when one is undone: 'has' is a part of the key's value in that language, and each 'absent' text is a phrase that was replaced because it is always wrong in that language, and must not come back in any string. An entry changes only with the English it translates, or when the wording is corrected again.",
+ "fixes": [
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "key": "A parent will need to approve this account. You'll leave your circles, and circles you started will end.",
+   "has": "你将离开你的圈子"
+  },
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "key": "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.",
+   "has": "请先在 Track 中移交其所有权"
+  },
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "key": "Verify your email address first. Open the link we sent you, then sign in again.",
+   "has": "请先验证你的电子邮件地址。"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.",
+   "has": "transfira a propriedade dele no Track antes"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "That sign-in has ended. Please sign in again.",
+   "has": "Esse login terminou."
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "The sign-in service is having trouble. Try again in a moment.",
+   "has": "O serviço de login está com problemas."
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Verify your email address first. Open the link we sent you, then sign in again.",
+   "has": "Primeiro verifique seu endereço de e-mail."
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Terms of Use",
+   "has": "Termos de Serviço"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Your latest notes at a glance.",
+   "has": "de relance"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Someone you invited has joined Pingolin.",
+   "has": "Uma pessoa que você convidou criou uma conta no Pingolin."
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "key": "You have a pending reminder.",
+   "has": "未確認のリマインダーがあります。"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "key": "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.",
+   "has": "Pingolin Trackであなたがオーナーのサークルは、保持している位置履歴もすべて含めて、メンバー全員から削除されます。サークルを残すには、先にTrackでオーナー権限を譲渡してください。"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "key": "Limits how much note content appears in reminders and notifications. Generic hides it in widgets too.",
+   "has": "「汎用」ではウィジェットでも隠します。"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "key": "Tap to accept or decline it",
+   "has": "タップして承諾または辞退"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Terms of Use",
+   "has": "서비스 약관"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.",
+   "has": "먼저 Track에서 소유권을 인계하세요."
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Deleting your account cancels any subscription you pay for through us. An App Store subscription is different: only you can cancel it, in your Apple account settings.",
+   "has": "구독은 취소됩니다."
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Deleting your account cancels any subscription you pay for through us. An App Store subscription is different: only you can cancel it, in your Apple account settings.",
+   "has": "설정에서 취소할 수 있습니다."
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Separately, we could not cancel a subscription that is not billed through the App Store, so you may still be charged for that one too. Write to help@support.pingolin.com and we will stop it.",
+   "has": "구독을 취소하지 못해 그 구독도"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Subscriptions renew automatically unless auto-renew is turned off at least 24 hours before the end of the current period. Manage or cancel in your Apple account settings.",
+   "has": "관리하거나 취소할 수 있습니다."
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "We could not cancel your subscription, so you may still be charged. Write to help@support.pingolin.com and we will stop it.",
+   "has": "구독을 취소하지 못해 계속 청구될 수 있습니다."
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Your %lld App Store subscriptions are still running. Apple will keep charging you until you cancel them yourself: open Settings, tap your name, then Subscriptions.",
+   "has": "직접 취소할 때까지"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "key": "Your App Store subscription is still running. Apple will keep charging you until you cancel it yourself: open Settings, tap your name, then Subscriptions.",
+   "has": "직접 취소할 때까지"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "This subscription was shared through Apple Family Sharing, which Pingolin can't accept. Premium reaches other people through a Pingolin circle instead: add them to your circle and they get the premium features there. If you're out of pocket, write to help@support.pingolin.com and we'll sort it out.",
+   "has": "Si perdiste dinero"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "You still have credit",
+   "has": "Aún tienes saldo"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "Keep my credit",
+   "has": "Conservar mi saldo"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "Deleting your account destroys the credit on it, and it can't be returned afterwards. Write to help@support.pingolin.com to have it refunded first, or delete anyway.",
+   "has": "se pierde su saldo"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "Terms of Use",
+   "has": "Términos del servicio"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.",
+   "has": "traspasa antes su propiedad en Track"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "Open Source Licenses",
+   "has": "Licences des logiciels libres"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "Tap to open Shared with me",
+   "has": "Touchez pour ouvrir « Partagés avec moi »"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "Then choose Edit Widget to pick a note.",
+   "has": "choisissez « Modifier le widget » pour"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "10 GB attachment storage",
+   "has": "10 Go"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "Free plan caps at 100 MB total.",
+   "has": "100 Mo"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "You've reached the 100 MB free storage limit for attachments. Premium raises it to 10 GB.",
+   "has": "100 Mo"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "You've reached the 100 MB free storage limit for attachments. Premium raises it to 10 GB.",
+   "has": "10 Go"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "Over 100 MB",
+   "has": "100 Mo"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "key": "Too many failed attempts. Try again in %llds.",
+   "has": "%lld s"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "A parent needs to approve the latest changes.",
+   "has": "Änderungen genehmigen"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "A parent will need to approve this account.",
+   "has": "dieses Konto genehmigen"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "A parent will need to approve this account. You'll leave your circles, and circles you started will end.",
+   "has": "dieses Konto genehmigen"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Your parent's approval stays.",
+   "has": "Die Genehmigung deiner Eltern"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "A parent will need to approve this account. You'll leave your circles, and circles you started will end.",
+   "has": "Kreise, die du erstellt hast"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Enter the 6-digit code from your authenticator app",
+   "has": "Authentifizierungs-App"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Use your authenticator app",
+   "has": "Authentifizierungs-App"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "This account's second step uses a passkey, which this app can't use yet. Add an authenticator app in your account settings, or sign in on the web.",
+   "has": "Authentifizierungs-App"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Apple Push Notifications",
+   "has": "Apple-Push-Benachrichtigungen"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Limits how much note content appears in reminders and notifications. Generic hides it in widgets too.",
+   "has": "in Erinnerungen und Benachrichtigungen erscheint"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Push and email notifications on a schedule.",
+   "has": "nach Zeitplan"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Circles you own in Pingolin Track are deleted for everyone in them, along with all the location history they hold. To keep a circle going, transfer its ownership in Track first.",
+   "has": "übertrage zuerst die Eigentümerschaft in Track."
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Deleting your account cancels any subscription you pay for through us. An App Store subscription is different: only you can cancel it, in your Apple account settings.",
+   "has": "deines Apple Accounts."
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "key": "Subscriptions renew automatically unless auto-renew is turned off at least 24 hours before the end of the current period. Manage or cancel in your Apple account settings.",
+   "has": "deines Apple Accounts."
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "key": "Unlimited sharing, notebooks included",
+   "has": "Uso compartido ilimitado, cuadernos incluidos"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Premium unlocks the three limits below.",
+   "has": "O Premium remove os três limites abaixo."
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "key": "Push and email notifications on a schedule.",
+   "has": "Notificações push e por e-mail no horário programado."
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "key": "Unlimited sharing, notebooks included",
+   "has": "共有無制限（ノートブックも含む）"
+  }
+ ],
+ "absent": [
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "text": "退出你的圈子"
+  },
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "text": "转让其所有权"
+  },
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "text": "验证你的邮箱地址"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "text": "a posse dele"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "text": "Essa entrada terminou"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "text": "serviço de entrada"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "text": "Termos de Uso"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "text": "num relance"
+  },
+  {
+   "lang": "pt",
+   "from": "review",
+   "text": "convidou entrou no Pingolin"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "text": "保留中のリマインダー"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "text": "所有権を移して"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "text": "一般的な表示"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "text": "承認または拒否"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "text": "이용약관"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "text": "소유권을 넘기세요"
+  },
+  {
+   "lang": "ko",
+   "from": "review",
+   "text": "해지"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "text": "pagaste de más"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "text": "tienes crédito"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "text": "mi crédito"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "text": "su crédito"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "text": "Términos de uso"
+  },
+  {
+   "lang": "es",
+   "from": "review",
+   "text": "transfiere antes su propiedad"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "text": "Licences open source"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "text": "100 Mo"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "text": "10 Go"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "Änderungen freigeben"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "Konto freigeben"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "Freigabe deiner Eltern"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "die du gegründet hast"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "Authenticator-App"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "Apple-Push-Mitteilungen"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "Erinnerungen und Mitteilungen"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "nach Plan"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "übertrage ihn zuerst"
+  },
+  {
+   "lang": "de",
+   "from": "review",
+   "text": "deines Apple Account."
+  },
+  {
+   "lang": "zh-Hans",
+   "from": "review",
+   "text": "备用码"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "text": "ログイン"
+  },
+  {
+   "lang": "ja",
+   "from": "review",
+   "text": "ログアウト"
+  },
+  {
+   "lang": "fr",
+   "from": "review",
+   "text": "deux facteurs"
+  }
+ ]
+}

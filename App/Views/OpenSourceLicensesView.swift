@@ -41,8 +41,8 @@ struct OpenSourceLicensesView: View {
     /// The bundled inventories, in the order shown. A unit test fails the build
     /// that forgets one, instead of a user meeting an empty page.
     static let inventories: [(title: String, resource: String)] = [
-        ("This App's Components", "THIRD_PARTY_LICENSES"),
-        ("SDK Components", "THIRD_PARTY_LICENSES-mobile-sdk"),
+        (String(localized: "This App's Components"), "THIRD_PARTY_LICENSES"),
+        (String(localized: "SDK Components"), "THIRD_PARTY_LICENSES-mobile-sdk"),
     ]
 
     static func bundledText(_ resource: String, in bundle: Bundle = .main) -> String? {
@@ -66,7 +66,7 @@ struct OpenSourceLicensesView: View {
                 ForEach(Self.inventories, id: \.resource) { inventory in
                     NavigationLink(inventory.title) {
                         LicenseTextView(text: Self.bundledText(inventory.resource)
-                                        ?? "This document is missing from the app bundle.")
+                                        ?? String(localized: "This document is missing from the app bundle."))
                             .navigationTitle(inventory.title)
                             .navigationBarTitleDisplayMode(.inline)
                     }

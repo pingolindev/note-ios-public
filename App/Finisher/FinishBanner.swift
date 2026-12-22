@@ -41,22 +41,42 @@ enum FinishBanner {
         guard !finished.isEmpty else { return nil }
         // Notes, not shares: one note shared with two people is still "the note".
         let notes = Set(finished.map { CanonicalId.of($0.itemId) ?? $0.itemId.lowercased() })
-        let what = notes.count == 1 ? "the note" : "the notes"
+        let one = notes.count == 1
         var addresses: [String] = []
         for row in finished where !addresses.contains(where: {
             $0.caseInsensitiveCompare(row.recipientEmail) == .orderedSame
         }) {
             addresses.append(row.recipientEmail)
         }
+        // Whole sentences (table "Finisher", which the app and the notification
+        // extension both carry), so each language can word them its own way.
         guard detail != "generic", addresses.allSatisfy(showable) else {
-            return addresses.count == 1
-                ? "Someone you invited can now open \(what) you shared."
-                : "\(addresses.count) people you invited can now open \(what) you shared."
+            if addresses.count == 1 {
+                return one
+                    ? String(localized: "Someone you invited can now open the note you shared.", table: "Finisher")
+                    : String(localized: "Someone you invited can now open the notes you shared.", table: "Finisher")
+            }
+            let people = addresses.count
+            return one
+                ? String(localized: "\(people) people you invited can now open the note you shared.", table: "Finisher")
+                : String(localized: "\(people) people you invited can now open the notes you shared.", table: "Finisher")
         }
+        let first = addresses[0]
         switch addresses.count {
-        case 1: return "\(addresses[0]) can now open \(what) you shared."
-        case 2: return "\(addresses[0]) and \(addresses[1]) can now open \(what) you shared."
-        default: return "\(addresses[0]) and \(addresses.count - 1) others can now open \(what) you shared."
+        case 1:
+            return one
+                ? String(localized: "\(first) can now open the note you shared.", table: "Finisher")
+                : String(localized: "\(first) can now open the notes you shared.", table: "Finisher")
+        case 2:
+            let second = addresses[1]
+            return one
+                ? String(localized: "\(first) and \(second) can now open the note you shared.", table: "Finisher")
+                : String(localized: "\(first) and \(second) can now open the notes you shared.", table: "Finisher")
+        default:
+            let others = addresses.count - 1
+            return one
+                ? String(localized: "\(first) and \(others) others can now open the note you shared.", table: "Finisher")
+                : String(localized: "\(first) and \(others) others can now open the notes you shared.", table: "Finisher")
         }
     }
 

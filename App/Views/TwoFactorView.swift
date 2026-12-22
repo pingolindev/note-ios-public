@@ -47,8 +47,8 @@ struct TwoFactorView: View {
                         .font(.title2)
                         .fontWeight(.semibold)
 
-                    Text(usingBackupCode ? "Enter one of your backup codes"
-                                         : "Enter the 6-digit code from your authenticator app")
+                    Text(usingBackupCode ? String(localized: "Enter one of your backup codes")
+                                         : String(localized: "Enter the 6-digit code from your authenticator app"))
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)
                 }
@@ -83,7 +83,7 @@ struct TwoFactorView: View {
                     Text("Having trouble?")
                         .foregroundStyle(.secondary)
 
-                    Button(usingBackupCode ? "Use your authenticator app" : "Use a backup code") {
+                    Button(usingBackupCode ? String(localized: "Use your authenticator app") : String(localized: "Use a backup code")) {
                         usingBackupCode.toggle()
                         code = ""
                         backupCode = ""
@@ -129,7 +129,7 @@ struct TwoFactorView: View {
                     }
                 }
             } message: {
-                Text(errorMessage ?? "Invalid code")
+                Text(errorMessage ?? String(localized: "Invalid code"))
             }
         }
     }

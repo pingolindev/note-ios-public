@@ -55,7 +55,7 @@ struct NoteEntity: AppEntity, Identifiable, Hashable {
     }
 
     var displayRepresentation: DisplayRepresentation {
-        DisplayRepresentation(title: "\(title.isEmpty ? "Untitled" : title)")
+        DisplayRepresentation(title: title.isEmpty ? "Untitled" : "\(title)")
     }
 
     static var defaultQuery: NoteEntityQuery { NoteEntityQuery() }

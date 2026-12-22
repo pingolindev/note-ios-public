@@ -77,7 +77,8 @@ enum SharedInFiles {
             .components(separatedBy: "\\").last?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let name = String(base.prefix(200))
-        return name.isEmpty ? "file \(n + 1)" : name
+        let number = n + 1
+        return name.isEmpty ? String(localized: "file \(number)", table: "Shared") : name
     }
 
     /// The type a shared item is kept as, when it is a photo, a video or a
@@ -285,19 +286,26 @@ enum SharedInFiles {
         writePending(readPending(root) + [pending], root)
     }
 
-    /// The oldest share still waiting, taken off the queue. Ones past
-    /// `maxAge` are dropped with their files.
-    static func takePending(root: URL, now: Date = Date()) -> Pending? {
+    /// The oldest share still waiting, left on the queue: it goes only when the
+    /// page says it has the files (`removePending`, on `shared-done`), so a
+    /// share offered to a page that could not take it (the account site asking
+    /// for the password after a fresh sign-in) is offered again, not lost. Ones
+    /// past `maxAge` are dropped with their files.
+    static func peekPending(root: URL, now: Date = Date()) -> Pending? {
         var list = readPending(root)
         let expired = list.filter { now.timeIntervalSince($0.createdAt) > maxAge || !isBatch($0.batch) }
-        for p in expired where isBatch(p.batch) { done(p.batch, root: root) }
-        list.removeAll { p in expired.contains(p) }
-        guard !list.isEmpty else {
-            writePending([], root)
-            return nil
+        if !expired.isEmpty {
+            for p in expired where isBatch(p.batch) { done(p.batch, root: root) }
+            list.removeAll { p in expired.contains(p) }
+            writePending(list, root)
         }
-        let first = list.removeFirst()
-        writePending(list, root)
-        return first
+        return list.first
+    }
+
+    /// The page has `batch`'s files: off the queue.
+    static func removePending(batch: String, root: URL) {
+        let list = readPending(root)
+        let kept = list.filter { $0.batch != batch }
+        if kept.count != list.count { writePending(kept, root) }
     }
 }

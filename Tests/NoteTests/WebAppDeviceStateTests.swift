@@ -53,6 +53,24 @@ final class WebAppDeviceStateTests: XCTestCase {
         }
     }
 
+    /// The page shows the language the app's own screens show: the shell
+    /// sends its localization as `language` (note ui src/lib/i18n/language.ts,
+    /// shellLanguage.vectors.json: "zh-Hans" is Simplified Chinese, "pt" is
+    /// Portuguese, a tag the page lacks is English).
+    func testTheSnapshotSaysWhichLanguageTheAppShows() throws {
+        var french = device()
+        french.language = "fr"
+        XCTAssertEqual(WebAppDeviceState.snapshot(french)["language"] as? String, "fr")
+        XCTAssertEqual(WebAppDeviceState.snapshot(device())["language"] as? String, "en", "English unless told")
+        // The tags this app can send are its localizations, each one the page reads as that language.
+        let app = Bundle.main.localizations.filter { $0 != "Base" }.sorted()
+        XCTAssertEqual(app, ["de", "en", "es", "fr", "ja", "ko", "pt", "zh-Hans"])
+        XCTAssertTrue(app.contains(WebAppDeviceState.shownLanguage()), "the language shown is one of the app's own")
+        let js = try XCTUnwrap(String(data: try JSONSerialization.data(withJSONObject: WebAppDeviceState.snapshot(french)),
+                                      encoding: .utf8))
+        XCTAssertTrue(js.contains(#""language":"fr""#), js)
+    }
+
     func testSectionIdsMatchAndroid() {
         // The page is shared. If these drift from note-android's
         // WebAppDeviceState the deep link opens nothing on one platform.

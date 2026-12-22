@@ -159,7 +159,7 @@ final class WebShellModel: NSObject, ObservableObject {
         controller.addScriptMessageHandler(
             WebSavePartsHandler(
                 origin: origin,
-                onSharedDone: { [weak self] in self?.openPendingShare() },
+                onSharedDone: { [weak self] batch in self?.sharedDone(batch) },
                 onScan: { [scanner] done in scanner.scan(done: done) },
                 onFile: { [weak self] url in self?.shareFileURL = url }
             ),
@@ -326,13 +326,67 @@ final class WebShellModel: NSObject, ObservableObject {
         }
     }
 
+    /// The share offered to the page loaded now: offered once per page, and
+    /// again after a full load (a page that took it would have said so).
+    private var offeredShare: String?
+    /// Counts page loads (`didFinish`), so a share offered again for one page is
+    /// not offered to the next.
+    private var pageLoads = 0
+
     /// Open the oldest share the share extension kept (photos, videos, PDFs;
     /// SharedInFiles) in a new note: the page reads the files and adds them.
-    /// On every foreground, and again when the page has the files of one, so
-    /// several shares open one after another.
-    func openPendingShare() {
-        guard let root = SharedInFiles.root, let pending = SharedInFiles.takePending(root: root) else { return }
-        navigate(to: Self.newNotePath(for: pending))
+    /// On every foreground, when a Note page has loaded, and again when the page
+    /// has the files of one, so several shares open one after another. The
+    /// share stays queued until the page says it has the files (`sharedDone`).
+    func openPendingShare(attempt: Int = 0) {
+        guard let root = SharedInFiles.root, let pending = SharedInFiles.peekPending(root: root) else { return }
+        let onNotePage = webView?.url?.host == URL(string: origin)?.host
+        guard Self.shouldOffer(pending.batch, offered: offeredShare, pageReady: pageReady, onNotePage: onNotePage),
+              let webView else { return }
+        offeredShare = pending.batch
+        // Through the page's hook only: on any other page (the account site's
+        // password screen) the share waits for the Note page's next load, and a
+        // plain load from here would bounce between the two while it is locked.
+        let path = Self.newNotePath(for: pending)
+        let js = "(function(){var n=window.__pingolinNavigate;" +
+            "if(typeof n==='function'){n('\(path)');return true;}return false;})();"
+        let load = pageLoads
+        webView.evaluateJavaScript(js) { [weak self] result, _ in
+            guard (result as? Bool) != true, let self else { return }
+            if self.offeredShare == pending.batch { self.offeredShare = nil }
+            // No hook yet. The page sets it when it first renders, and on a cold
+            // start that can come after `didFinish` (the document still
+            // "interactive"): offer again shortly, to this page only.
+            guard let delay = Self.offerRetryDelay(after: attempt) else { return }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(delay))
+                guard let self, self.pageLoads == load else { return }
+                self.openPendingShare(attempt: attempt + 1)
+            }
+        }
+    }
+
+    /// The wait before offering a share again to a Note page that had no hook
+    /// yet: a quarter second, for ten seconds; after that the share waits for
+    /// the next load or return to the foreground.
+    nonisolated static func offerRetryDelay(after attempt: Int) -> TimeInterval? {
+        attempt < 40 ? 0.25 : nil
+    }
+
+    /// Whether to offer the share `batch` now: to a loaded Note page, once.
+    nonisolated static func shouldOffer(_ batch: String, offered: String?, pageReady: Bool, onNotePage: Bool) -> Bool {
+        pageReady && onNotePage && offered != batch
+    }
+
+    /// The page has the files of `batch` (`shared-done`): off the queue, and the
+    /// next one waiting opens. A message without an id (an older page) frees
+    /// the share offered.
+    func sharedDone(_ batch: String?) {
+        if let root = SharedInFiles.root, let done = batch ?? offeredShare {
+            SharedInFiles.removePending(batch: done, root: root)
+        }
+        offeredShare = nil
+        openPendingShare()
     }
 
     /// `/new#shared=…&title=…&body=…`. In the fragment, which never reaches
@@ -627,6 +681,119 @@ final class WebShellModel: NSObject, ObservableObject {
         }
     }
 
+    /// Whether a page check for the account site's sign-in is out.
+    private var checkingPageSignIn = false
+    /// When the page was loaded again after going for the sign-in with a live
+    /// session (`PageSignInStep.reload`), within the last minute.
+    private var pageSignInReloads: [Date] = []
+
+    /// The page went for the account site's sign-in: it takes the session to
+    /// be over. The app's own check decides, as on a return to the foreground
+    /// (`checkSessionOnReturn`): refused, the session ends here and the app's
+    /// sign-in shows; alive, the page is given the session again and loads
+    /// afresh (twice a minute at most); no answer, the retry screen, whose
+    /// Sign Out still works.
+    @MainActor
+    private func pageWentForSignIn() {
+        // Signed out already: the app's sign-in is on its way.
+        guard AuthManager.shared.isAuthenticated, !checkingPageSignIn else { return }
+        checkingPageSignIn = true
+        let stamp = AuthManager.SessionStamp.current()
+        Task { @MainActor [weak self] in
+            // Bounded: a check with no answer by then is no answer, and the
+            // retry screen shows rather than the page's empty document.
+            let answer = PageSignInAnswer()
+            let settled = await Self.bounded(Self.pageSignInCheckLimit) {
+                answer.outcome = await APIService.shared.checkSessionOnReturn(within: 120)
+                return true
+            }
+            let outcome = settled ? answer.outcome : .noAnswer
+            guard let self else { return }
+            self.checkingPageSignIn = false
+            let now = Date()
+            self.pageSignInReloads.removeAll { now.timeIntervalSince($0) >= Self.pageSignInReloadWindow }
+            let step = Self.pageSignInStep(
+                outcome,
+                ended: { AuthManager.shared.expireSessionRefusedByServer(since: stamp) },
+                reloadsLately: self.pageSignInReloads.count
+            )
+            switch step {
+            case .signedOut:
+                break
+            case .reload:
+                self.pageSignInReloads.append(now)
+                await self.seedCookies(refreshFirst: false)
+                self.loadHome()
+            case .retry:
+                self.loadFailed = true
+            }
+        }
+    }
+
+    /// What the shell does when the page goes for the account site's sign-in.
+    enum PageSignInStep: Equatable {
+        /// The session is over: it was ended here, and the app's sign-in shows.
+        case signedOut
+        /// The session is alive: the page gets it again and loads afresh.
+        case reload
+        /// Nothing was learnt, or the page keeps going there on a live
+        /// session: the retry screen.
+        case retry
+    }
+
+    /// Reloads after the page went for the sign-in on a live session, at most
+    /// `pageSignInReloadLimit` within `pageSignInReloadWindow` seconds.
+    static let pageSignInReloadLimit = 2
+    static let pageSignInReloadWindow: TimeInterval = 60
+    /// How long the app's check may take before it counts as no answer.
+    static let pageSignInCheckLimit: Double = 20
+
+    /// The check's outcome, carried out of the bounded wait.
+    @MainActor
+    private final class PageSignInAnswer {
+        var outcome = RefreshOutcome.noAnswer
+    }
+
+    /// The rule (`PageSignInTests`). `ended` ends the session the check
+    /// started under and answers whether it did; a refusal it drops (a
+    /// sign-out under way, another session meanwhile) is taken as no answer.
+    static func pageSignInStep(_ outcome: RefreshOutcome, ended: () -> Bool, reloadsLately: Int) -> PageSignInStep {
+        switch outcome {
+        case .refused: return ended() ? .signedOut : .retry
+        case .refreshed: return reloadsLately < pageSignInReloadLimit ? .reload : .retry
+        case .noAnswer: return .retry
+        }
+    }
+
+    /// tel: and sms:, the two schemes the report screen's helpline links use.
+    nonisolated static func isPhoneLink(_ url: URL) -> Bool {
+        ["tel", "sms"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    /// Handed to the system only for a link the person tapped, never for a
+    /// navigation the page started by itself.
+    nonisolated static func opensPhoneLink(_ url: URL, navigationType: WKNavigationType) -> Bool {
+        isPhoneLink(url) && navigationType == .linkActivated
+    }
+
+    /// Phone or Messages, with the number (and a text's words) filled in; the
+    /// person still calls or sends.
+    static func openPhoneLink(_ url: URL) {
+        UIApplication.shared.open(url)
+    }
+
+    /// Whether `url` is the account site's sign-in page: `/login` on the
+    /// account site's own origin, with any query (the page adds `redirect=`).
+    nonisolated static func isAccountSiteSignIn(_ url: URL, accountBase: String) -> Bool {
+        guard let base = URL(string: accountBase), let host = url.host, let baseHost = base.host,
+              url.scheme?.lowercased() == base.scheme?.lowercased(),
+              host.lowercased() == baseHost.lowercased(),
+              url.port == base.port else { return false }
+        var path = url.path.lowercased()
+        while path.count > 1, path.hasSuffix("/") { path.removeLast() }
+        return path == "/login"
+    }
+
     /// What the foreground does with its check. Refused: the session ended
     /// while away (it timed out, it was revoked, or every device was signed
     /// out), so the native sign-in comes at once, as at the first load, before
@@ -762,6 +929,16 @@ extension WebShellModel: WKNavigationDelegate {
             decisionHandler(.allow)
             return
         }
+        // A helpline's number on the report screen: WKWebView opens
+        // neither tel: nor sms:, so the system does, for a link the
+        // person tapped. A page can't call or text by itself.
+        if Self.isPhoneLink(url) {
+            if Self.opensPhoneLink(url, navigationType: navigationAction.navigationType) {
+                Self.openPhoneLink(url)
+            }
+            decisionHandler(.cancel)
+            return
+        }
         switch url.scheme {
         case "pingolin-close":
             // Home mode: the page navigates itself to the grid before firing
@@ -805,6 +982,18 @@ extension WebShellModel: WKNavigationDelegate {
             showSignOutConfirm = true
             decisionHandler(.cancel)
         case "http", "https":
+            // The account site's sign-in page never shows in the app.
+            // The page goes there when it takes the session to be over:
+            // its own sign-out, or a session ended elsewhere that its
+            // re-check saw first. Shown, it would stay on screen with
+            // the app still signed in until a relaunch. The app asks
+            // the auth server itself instead (`pageWentForSignIn`).
+            if navigationAction.targetFrame?.isMainFrame != false,
+               Self.isAccountSiteSignIn(url, accountBase: AppConfiguration.shared.accountBaseURL) {
+                decisionHandler(.cancel)
+                pageWentForSignIn()
+                return
+            }
             // Keep the shell on Pingolin origins. Anything else opens in the
             // system browser: iOS has no back button, so an external site
             // inside the shell would be a dead end. (Android lets the WebView
@@ -845,11 +1034,17 @@ extension WebShellModel: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         pageReady = true
+        pageLoads += 1
         loadFailed = false
+        // A new page: nothing offered to it yet. A share offered to the one
+        // before (and not taken: it is still queued) is offered again.
+        offeredShare = nil
         if let path = pendingPath {
             pendingPath = nil
             navigate(to: path)
+            return
         }
+        openPendingShare()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -1070,10 +1265,25 @@ extension WebShellModel: WKUIDelegate {
 
 // MARK: - WKScriptMessageHandler
 
+extension WebShellModel {
+    /// Whether a `pingolinNudge` message is the page's `notifications` (a kind
+    /// turned on) rather than its usual sync nudge.
+    nonisolated static func nudgeAsksForNotifications(_ body: Any) -> Bool {
+        (body as? String) == "notifications"
+    }
+}
+
 extension WebShellModel: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         switch message.name {
         case "pingolinNudge":
+            // 'notifications': a minor in Vermont just turned a
+            // kind of notification on in the page's settings;
+            // the app asks for the system permission now.
+            if Self.nudgeAsksForNotifications(message.body) {
+                Task { @MainActor in await MinorPushes.shared.kindTurnedOn() }
+                return
+            }
             // The page just mutated something through its own API client;
             // kick a native sync so widgets and the share extension's cache
             // catch up promptly instead of on the periodic schedule.

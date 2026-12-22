@@ -249,6 +249,11 @@ final class AuthManager: ObservableObject {
             isAuthenticated = true
             // What the whole account reads, for this app's own vault writes (VaultV2Writes).
             VaultV2Writes.learned(me.pqReads?.note)
+            // A minor's install the approval
+            // covers is sent once it is wanted.
+            StoreAgeCheck.shared.accountSeen(me.minor)
+            // Whether a minor's device is in Vermont is asked for minors only.
+            MinorPushes.shared.accountSeen(me.minor)
             // A device signed in before the post-quantum root existed derives it from
             // the master key its sign-in kept in the Keychain, then publishes the
             // account's X-Wing key, once.
@@ -670,6 +675,11 @@ final class AuthManager: ObservableObject {
             publishKemKeyInBackground(userId: me, always: true)
             reportPqReadsInBackground()
         }
+        // Each sign-in asks the store again, and
+        // any significant change is answered.
+        StoreAgeCheck.shared.trigger(.signIn)
+        // A minor's Vermont answer, asked at each sign-in.
+        MinorPushes.shared.didSignIn()
     }
 
     /// Readiness bit 32: every signature this
@@ -1675,18 +1685,18 @@ final class AuthManager: ObservableObject {
         var parts: [String] = []
 
         if appStoreRemaining == 1 {
-            parts.append("Your App Store subscription is still running. Apple will keep charging you until you cancel it yourself: open Settings, tap your name, then Subscriptions.")
+            parts.append(String(localized: "Your App Store subscription is still running. Apple will keep charging you until you cancel it yourself: open Settings, tap your name, then Subscriptions."))
         } else if appStoreRemaining > 1 {
-            parts.append("Your \(appStoreRemaining) App Store subscriptions are still running. Apple will keep charging you until you cancel them yourself: open Settings, tap your name, then Subscriptions.")
+            parts.append(String(localized: "Your \(appStoreRemaining) App Store subscriptions are still running. Apple will keep charging you until you cancel them yourself: open Settings, tap your name, then Subscriptions."))
         }
 
         if cancellationsFailed > 0 {
             if appStoreRemaining > 0 {
                 // Say plainly that this is a different subscription, or it reads
                 // as a restatement of the Apple one and gets ignored.
-                parts.append("Separately, we could not cancel a subscription that is not billed through the App Store, so you may still be charged for that one too. Write to help@support.pingolin.com and we will stop it.")
+                parts.append(String(localized: "Separately, we could not cancel a subscription that is not billed through the App Store, so you may still be charged for that one too. Write to help@support.pingolin.com and we will stop it."))
             } else {
-                parts.append("We could not cancel your subscription, so you may still be charged. Write to help@support.pingolin.com and we will stop it.")
+                parts.append(String(localized: "We could not cancel your subscription, so you may still be charged. Write to help@support.pingolin.com and we will stop it."))
             }
         }
 
@@ -1694,9 +1704,9 @@ final class AuthManager: ObservableObject {
         // 0), but if the server ever widens that flag, say something rather
         // than showing a bare "Your account is deleted, but".
         if parts.isEmpty {
-            return "Your account is deleted. Your subscription may need attention. Write to help@support.pingolin.com and we will check it."
+            return String(localized: "Your account is deleted. Your subscription may need attention. Write to help@support.pingolin.com and we will check it.")
         }
-        return "Your account is deleted.\n\n" + parts.joined(separator: "\n\n")
+        return String(localized: "Your account is deleted.") + "\n\n" + parts.joined(separator: "\n\n")
     }
 
     /// What to say about the erasure of the location and note data.
@@ -1707,9 +1717,9 @@ final class AuthManager: ObservableObject {
     nonisolated static func erasureNotice(dataErasure: String) -> String? {
         switch dataErasure {
         case "queued":
-            return "Your notes and locations couldn't be erased just now. It will be retried until it goes through. To check that it has, write to privacy@mail.pingolin.com."
+            return String(localized: "Your notes and locations couldn't be erased just now. It will be retried until it goes through. To check that it has, write to privacy@mail.pingolin.com.")
         case "failed":
-            return "We could not record the erasure of your notes and locations, so it may not have happened. Write to privacy@mail.pingolin.com and we will complete it."
+            return String(localized: "We could not record the erasure of your notes and locations, so it may not have happened. Write to privacy@mail.pingolin.com and we will complete it.")
         default:
             // "completed" and "not_applicable": nothing outstanding.
             return nil
@@ -1846,28 +1856,27 @@ final class AuthManager: ObservableObject {
 
         var errorDescription: String? {
             switch self {
-            case .noAccessToken: return "Couldn't sign in. Please try again."
-            case .twoFactorChallengeExpired: return "That sign-in attempt timed out. Enter your password again."
-            case .vaultKeyUnavailable: return "Couldn't open your notes on this device. Please sign in again."
+            case .noAccessToken: return String(localized: "Couldn't sign in. Please try again.")
+            case .twoFactorChallengeExpired: return String(localized: "That sign-in attempt timed out. Enter your password again.")
+            case .vaultKeyUnavailable: return String(localized: "Couldn't open your notes on this device. Please sign in again.")
             // Same words in all four apps; do not paraphrase per platform.
             case .twoFactorPasskeyOnly:
-                return "This account's second step uses a passkey, which this app can't use yet. " +
-                    "Add an authenticator app in your account settings, or sign in on the web."
+                return String(localized: "This account's second step uses a passkey, which this app can't use yet. Add an authenticator app in your account settings, or sign in on the web.")
             // The same words on every client (as the Track iOS app's
             // LoginView).
-            case .serverProofRejected: return "Couldn't sign in. Please try again."
-            case .reauthServerProofRejected: return "Couldn't check your password just now."
+            case .serverProofRejected: return String(localized: "Couldn't sign in. Please try again.")
+            case .reauthServerProofRejected: return String(localized: "Couldn't check your password just now.")
             // note-android's words for the same refusal.
-            case .reauthWrongPassword: return "Invalid password"
+            case .reauthWrongPassword: return String(localized: "Invalid password")
             // The two-step lines: the Track iOS app's words.
-            case .wrongTwoFactorCode: return "That code isn't right. Please try again."
-            case .twoFactorCodeJustUsed: return "That code was just used. Wait for the next one and try again."
-            case .twoFactorAttemptOver: return "Too many wrong codes. Please wait a while, then sign in again."
-            case .twoFactorAttemptEnded: return "That sign-in has ended. Please sign in again."
+            case .wrongTwoFactorCode: return String(localized: "That code isn't right. Please try again.")
+            case .twoFactorCodeJustUsed: return String(localized: "That code was just used. Wait for the next one and try again.")
+            case .twoFactorAttemptOver: return String(localized: "Too many wrong codes. Please wait a while, then sign in again.")
+            case .twoFactorAttemptEnded: return String(localized: "That sign-in has ended. Please sign in again.")
             // The same line as the Track iOS app;
             // never "wrong password".
             case .emailNotVerified:
-                return "Verify your email address first. Open the link we sent you, then sign in again."
+                return String(localized: "Verify your email address first. Open the link we sent you, then sign in again.")
             }
         }
     }

@@ -120,9 +120,45 @@ final class SharedInFilesTests: XCTestCase {
         let now = Date()
         SharedInFiles.addPending(.init(batch: a.id, title: "Trip", body: "", createdAt: now.addingTimeInterval(-SharedInFiles.maxAge - 1)), root: root)
         SharedInFiles.addPending(.init(batch: b.id, title: "Receipts", body: "March", createdAt: now), root: root)
-        XCTAssertEqual(SharedInFiles.takePending(root: root, now: now)?.batch, b.id, "an expired share is dropped")
+        XCTAssertEqual(SharedInFiles.peekPending(root: root, now: now)?.batch, b.id, "an expired share is dropped")
         XCTAssertNil(SharedInFiles.list(a.id, root: root), "with its files")
-        XCTAssertNil(SharedInFiles.takePending(root: root, now: now))
+        SharedInFiles.removePending(batch: b.id, root: root)
+        XCTAssertNil(SharedInFiles.peekPending(root: root, now: now))
+    }
+
+    /// A share stays queued until the page has its files: one offered to a page
+    /// that could not take it (the account site asking for the password after a
+    /// fresh sign-in) is offered again rather than lost.
+    func testAShareStaysQueuedUntilThePageHasItsFiles() throws {
+        let a = try XCTUnwrap(SharedInFiles.Batch(root: root))
+        XCTAssertTrue(a.finish())
+        let b = try XCTUnwrap(SharedInFiles.Batch(root: root))
+        XCTAssertTrue(b.finish())
+        let now = Date()
+        SharedInFiles.addPending(.init(batch: a.id, title: "First", body: "", createdAt: now), root: root)
+        SharedInFiles.addPending(.init(batch: b.id, title: "Second", body: "", createdAt: now), root: root)
+        XCTAssertEqual(SharedInFiles.peekPending(root: root, now: now)?.batch, a.id)
+        XCTAssertEqual(SharedInFiles.peekPending(root: root, now: now)?.batch, a.id, "looking takes nothing")
+        SharedInFiles.removePending(batch: a.id, root: root)
+        XCTAssertEqual(SharedInFiles.peekPending(root: root, now: now)?.batch, b.id, "the next one after the page has the first")
+        SharedInFiles.removePending(batch: a.id, root: root)
+        XCTAssertEqual(SharedInFiles.peekPending(root: root, now: now)?.batch, b.id, "removing one gone already changes nothing")
+    }
+
+    func testTheShellOffersAShareOnceToALoadedNotePage() {
+        XCTAssertTrue(WebShellModel.shouldOffer("b1", offered: nil, pageReady: true, onNotePage: true))
+        XCTAssertFalse(WebShellModel.shouldOffer("b1", offered: "b1", pageReady: true, onNotePage: true), "not twice to one page")
+        XCTAssertTrue(WebShellModel.shouldOffer("b2", offered: "b1", pageReady: true, onNotePage: true), "the next share")
+        XCTAssertFalse(WebShellModel.shouldOffer("b1", offered: nil, pageReady: false, onNotePage: true), "not while loading")
+        XCTAssertFalse(WebShellModel.shouldOffer("b1", offered: nil, pageReady: true, onNotePage: false), "not to the account site")
+    }
+
+    func testAShareOfferedBeforeThePageHasItsHookIsOfferedAgainForTenSeconds() {
+        XCTAssertEqual(WebShellModel.offerRetryDelay(after: 0), 0.25)
+        XCTAssertEqual(WebShellModel.offerRetryDelay(after: 39), 0.25)
+        XCTAssertNil(WebShellModel.offerRetryDelay(after: 40), "then it waits for the next load or foreground")
+        let total = (0..<100).compactMap { WebShellModel.offerRetryDelay(after: $0) }.reduce(0, +)
+        XCTAssertEqual(total, 10, accuracy: 0.001)
     }
 
     func testNamesAndTypes() {

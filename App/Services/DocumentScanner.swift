@@ -151,6 +151,7 @@ enum ScanPDF {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH.mm"
-        return "Scan \(f.string(from: at)).pdf"
+        let stamp = f.string(from: at)
+        return String(localized: "Scan \(stamp).pdf")
     }
 }

@@ -31,9 +31,9 @@ enum AutoLockTimeout: Int, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .immediately: return "Immediately"
-        case .oneMinute: return "After 1 minute"
-        case .fiveMinutes: return "After 5 minutes"
+        case .immediately: return String(localized: "Immediately")
+        case .oneMinute: return String(localized: "After 1 minute")
+        case .fiveMinutes: return String(localized: "After 5 minutes")
         }
     }
 }
@@ -49,8 +49,8 @@ enum PushDeliveryMode: String, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .apns: return "Apple Push Notifications"
-        case .polling: return "Polling (no vendor push)"
+        case .apns: return String(localized: "Apple Push Notifications")
+        case .polling: return String(localized: "Polling (no vendor push)")
         }
     }
 }
@@ -69,9 +69,9 @@ enum NotificationDetailLevel: String, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .full: return "Titles and content"
-        case .titles: return "Titles only"
-        case .generic: return "Generic"
+        case .full: return String(localized: "Titles and content")
+        case .titles: return String(localized: "Titles only")
+        case .generic: return String(localized: "Generic")
         }
     }
 }
@@ -85,9 +85,9 @@ enum NotificationDetail {
     static func reminderTitle(_ level: NotificationDetailLevel, noteTitle: String) -> String {
         switch level {
         case .full, .titles:
-            return noteTitle.isEmpty ? "Note reminder" : noteTitle
+            return noteTitle.isEmpty ? String(localized: "Note reminder") : noteTitle
         case .generic:
-            return "Note reminder"
+            return String(localized: "Note reminder")
         }
     }
 
@@ -95,9 +95,9 @@ enum NotificationDetail {
     static func pinnedTitle(_ level: NotificationDetailLevel, noteTitle: String) -> String {
         switch level {
         case .full, .titles:
-            return noteTitle.isEmpty ? "Pinned note" : noteTitle
+            return noteTitle.isEmpty ? String(localized: "Pinned note") : noteTitle
         case .generic:
-            return "Pinned note"
+            return String(localized: "Pinned note")
         }
     }
 
@@ -157,6 +157,15 @@ enum AppEnvironment: String, CaseIterable {
         case .production: return "https://account.pingolin.com"
         case .development: return "https://account.pingolindev.com"
         case .local: return "http://localhost:3001"
+        }
+    }
+
+    /// The region Worker that says whether a connection
+    /// is in Vermont. Local development asks dev's.
+    var regionBaseURL: String {
+        switch self {
+        case .production: return "https://region.pingolin.com"
+        case .development, .local: return "https://region.pingolindev.com"
         }
     }
 }
@@ -291,6 +300,7 @@ final class AppConfiguration {
     var apiBaseURL: String { environment.apiBaseURL }
     var webBaseURL: String { environment.webBaseURL }
     var accountBaseURL: String { environment.accountBaseURL }
+    var regionBaseURL: String { environment.regionBaseURL }
 
     // MARK: - Account portal deep links
 
@@ -350,6 +360,15 @@ final class AppConfiguration {
     ///   human reads it.
     var userAgent: String {
         "Note/\(appVersion) (\(Self.deviceModelToken); iOS \(Self.iosReleaseToken)) urlsession"
+    }
+
+    /// The User-Agent of a request that creates no session and must not say
+    /// which device sent it: the app and its version, with no `(...)` comment,
+    /// where auth's parser reads the device model. The region Worker's Vermont
+    /// check (asked only for a minor), auth's public config and App Attest send
+    /// it. The same shape as Track for iOS's `anonymousUserAgent`.
+    var anonymousUserAgent: String {
+        "Note/\(appVersion) urlsession"
     }
 
     /// `utsname.machine` (e.g. "iPhone15,3") sanitized to the same charset

@@ -244,23 +244,25 @@ enum NotebookMetadataStore {
         }
     }
 
+    /// The blob as written: this build's fields, then everything the
+    /// last-read blob carried that this build does not model, such
+    /// as the account's default editor mode (`defaultEditorMode`,
+    /// written by the web UI: Note web lib/defaultEditorMode). The
+    /// encoded copy wins on a collision (see `knownKeys`).
+    static func blob(_ metadata: NotebookMetadata, keeping extras: [String: Any]) throws -> Data {
+        let encoded = try JSONEncoder().encode(metadata)
+        guard !extras.isEmpty,
+              var merged = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any]
+        else { return encoded }
+        for (k, v) in extras where merged[k] == nil { merged[k] = v }
+        return (try? JSONSerialization.data(withJSONObject: merged)) ?? encoded
+    }
+
     /// Re-encrypt + persist. Uses PUT when an existing item is supplied,
     /// POST when this is the first write for the account.
     static func save(_ metadata: NotebookMetadata, existing: Item?, vaultKeyBase64: String) async throws -> Item {
         cachePins(metadata.editorModes)
-        let encoded = try JSONEncoder().encode(metadata)
-        // Re-attach whatever the blob carried that this build does not model,
-        // then serialise the merged object rather than the struct.
-        let jsonData: Data
-        if extras.isEmpty {
-            jsonData = encoded
-        } else if var merged = (try? JSONSerialization.jsonObject(with: encoded)) as? [String: Any] {
-            // The encoded copy wins on a collision (see `knownKeys`).
-            for (k, v) in extras where merged[k] == nil { merged[k] = v }
-            jsonData = (try? JSONSerialization.data(withJSONObject: merged)) ?? encoded
-        } else {
-            jsonData = encoded
-        }
+        let jsonData = try blob(metadata, keeping: extras)
         guard let json = String(data: jsonData, encoding: .utf8) else {
             throw NSError(domain: "Metadata", code: 0,
                           userInfo: [NSLocalizedDescriptionKey: "Encode failed"])

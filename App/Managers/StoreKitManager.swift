@@ -65,6 +65,34 @@ final class StoreKitManager: ObservableObject {
     enum Legal {
         static let terms = URL(string: "https://pingolin.com/terms")!
         static let privacy = URL(string: "https://pingolin.com/privacy")!
+
+        enum Document { case terms, privacy }
+
+        /// The website's own translations of both documents, at /terms/<lang>
+        /// and /privacy/<lang> (Track web's lib/legalLinks.ts shapes, as Track
+        /// for iOS opens them). English is the text that applies, except in
+        /// Quebec, where the French Terms bind; each translation says which.
+        static let translated: Set<String> = ["de", "es", "fr", "ja", "ko", "pt", "zh"]
+
+        /// `document` in `language` (a website code), or in English for nil or a
+        /// language with no translation.
+        static func url(_ document: Document, language: String?) -> URL {
+            let suffix = language.flatMap { translated.contains($0) ? "/\($0)" : nil } ?? ""
+            switch document {
+            case .terms: return URL(string: "https://pingolin.com/terms\(suffix)")!
+            case .privacy: return URL(string: "https://pingolin.com/privacy\(suffix)")!
+            }
+        }
+
+        /// The page to open, decided as it is opened: in the app's language once
+        /// the website serves that translation (`PublishedTranslations`), in
+        /// English until then. No app release is needed when the website
+        /// publishes one.
+        static func resolved(_ document: Document, language: String = AppLanguage.code(AppLanguage.current),
+                             translations: PublishedTranslations = .shared) async -> URL {
+            guard translated.contains(language) else { return url(document, language: nil) }
+            return url(document, language: await translations.published(language) ? language : nil)
+        }
     }
 
     /// "month", "3 months", "year": how a billing period reads next to a price.
@@ -75,15 +103,14 @@ final class StoreKitManager: ObservableObject {
     /// Takes the unit and value rather than a `SubscriptionPeriod` so the
     /// pluralisation can be tested without a live App Store product.
     nonisolated static func periodLabel(unit: Product.SubscriptionPeriod.Unit, value: Int) -> String? {
-        let singular: String
+        // A whole phrase per unit and count, so each language says it its own way.
         switch unit {
-        case .day: singular = "day"
-        case .week: singular = "week"
-        case .month: singular = "month"
-        case .year: singular = "year"
+        case .day: return value == 1 ? String(localized: "day") : String(localized: "\(value) days")
+        case .week: return value == 1 ? String(localized: "week") : String(localized: "\(value) weeks")
+        case .month: return value == 1 ? String(localized: "month") : String(localized: "\(value) months")
+        case .year: return value == 1 ? String(localized: "year") : String(localized: "\(value) years")
         @unknown default: return nil
         }
-        return value == 1 ? singular : "\(value) \(singular)s"
     }
 
     // MARK: - Lifecycle
@@ -155,7 +182,7 @@ final class StoreKitManager: ObservableObject {
             // Refuse rather than sell an unattributable purchase: the server
             // cannot attach it to anyone, so the customer would pay for nothing.
             print("[Note] Cannot start a purchase: user id \(userID) is not a UUID")
-            return .failed("Could not start the purchase. Please sign in again.")
+            return .failed(String(localized: "Could not start the purchase. Please sign in again."))
         }
 
         purchasing = true
@@ -172,11 +199,11 @@ final class StoreKitManager: ObservableObject {
             case .pending:
                 return .pending
             @unknown default:
-                return .failed("The purchase could not be completed.")
+                return .failed(String(localized: "The purchase could not be completed."))
             }
         } catch {
             print("[Note] StoreKit purchase failed: \(error)")
-            return .failed("The purchase could not be completed.")
+            return .failed(String(localized: "The purchase could not be completed."))
         }
     }
 
@@ -204,8 +231,8 @@ final class StoreKitManager: ObservableObject {
         /// Copy for the sheet, or nil when there is nothing to say.
         var message: String? {
             switch self {
-            case .restored: return "Your App Store subscription has been restored."
-            case .nothingToRestore: return "No active App Store subscription was found for this Apple ID."
+            case .restored: return String(localized: "Your App Store subscription has been restored.")
+            case .nothingToRestore: return String(localized: "No active App Store subscription was found for this Apple ID.")
             case .cancelled: return nil
             case .failed(let message): return message
             }
@@ -230,7 +257,7 @@ final class StoreKitManager: ObservableObject {
             return .cancelled
         } catch {
             print("[Note] AppStore.sync failed: \(error)")
-            return .failed("Couldn't reach the App Store. Please try again.")
+            return .failed(String(localized: "Couldn't reach the App Store. Please try again."))
         }
         lastError = nil
         var found = 0
@@ -293,8 +320,7 @@ final class StoreKitManager: ObservableObject {
             } else {
                 // Deliberately NOT finished: StoreKit will hand it back next launch.
                 print("[Note] Could not report an App Store transaction (\(source)): \(error)")
-                lastError = "Your purchase went through, but we could not activate it yet. "
-                    + "It will activate automatically, so there's no need to buy again."
+                lastError = String(localized: "Your purchase went through, but we could not activate it yet. It will activate automatically, so there's no need to buy again.")
             }
         }
 
@@ -361,20 +387,17 @@ extension StoreKitManager {
     nonisolated static func refusalText(_ error: APIError) -> String {
         switch error.code {
         case "apple_family_shared":
-            return "This subscription was shared through Apple Family Sharing, which Pingolin can't accept. "
-                + "Premium reaches other people through a Pingolin circle instead: add them to your circle and "
-                + "they get the premium features there. If you're out of pocket, write to "
-                + "help@support.pingolin.com and we'll sort it out."
+            return String(localized: "This subscription was shared through Apple Family Sharing, which Pingolin can't accept. Premium reaches other people through a Pingolin circle instead: add them to your circle and they get the premium features there. If you're out of pocket, write to help@support.pingolin.com and we'll sort it out.")
         case "apple_transaction_revoked":
-            return "This purchase has been refunded or cancelled by Apple, so it no longer grants a subscription."
+            return String(localized: "This purchase has been refunded or cancelled by Apple, so it no longer grants a subscription.")
         case "apple_wrong_account":
-            return "This purchase belongs to a different account."
+            return String(localized: "This purchase belongs to a different account.")
         case "apple_unattributable":
-            return "This purchase can't be matched to an account."
+            return String(localized: "This purchase can't be matched to an account.")
         case "apple_already_expired":
-            return "This subscription has already expired."
+            return String(localized: "This subscription has already expired.")
         default:
-            return "This purchase can't be used for a subscription."
+            return String(localized: "This purchase can't be used for a subscription.")
         }
     }
 }

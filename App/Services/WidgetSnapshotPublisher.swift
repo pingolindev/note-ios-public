@@ -87,7 +87,7 @@ enum WidgetSnapshotPublisher {
             guard let record = byId[id] else { return nil }
             return NoteSnapshotEntry(
                 id: record.id,
-                title: detail == .generic ? "Note" : (record.title ?? "Untitled"),
+                title: detail == .generic ? String(localized: "Note") : (record.title ?? String(localized: "Untitled")),
                 updatedAt: record.updatedAt,
                 isPinned: record.isPinned,
                 bodySnippet: withText ? bodySnippet(of: record) : nil

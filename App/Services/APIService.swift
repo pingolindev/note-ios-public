@@ -106,7 +106,8 @@ actor APIService {
                               body: SRPStep1Request(email: email),
                               auth: false,
                               baseURL: config.authBaseURL,
-                              attestationToken: attest)
+                              attestationToken: attest,
+                              identifyDevice: true)
     }
 
     func srpStep2(sessionId: String, clientPublic: String, clientProof: String, loginKey: String? = nil) async throws -> SRPStep2Response {
@@ -116,7 +117,8 @@ actor APIService {
                                                     loginKey: loginKey),
                               auth: false,
                               baseURL: config.authBaseURL,
-                              attestationToken: attest)
+                              attestationToken: attest,
+                              identifyDevice: true)
     }
 
     /// Complete a login that stopped at the 2FA challenge.
@@ -132,7 +134,8 @@ actor APIService {
                               body: Verify2FARequest(twoFactorToken: twoFactorToken, code: code, method: method),
                               auth: false,
                               baseURL: config.authBaseURL,
-                              attestationToken: attest)
+                              attestationToken: attest,
+                              identifyDevice: true)
     }
 
     func getMe() async throws -> MeResponse {
@@ -209,6 +212,35 @@ actor APIService {
                          baseURL: config.authBaseURL)
     }
 
+    // MARK: - Store age checks
+
+    /// `POST /api/v1/family/lower-age-group`: the holder moves the account to a
+    /// younger group after the App Store said they are younger, with a reauth
+    /// token from the password check of account deletion. The answer carries
+    /// the account's `minor` as /auth/me does. Refusals: 400
+    /// `age_group_not_lower`, 401 `reauth_required`, 409 `guardian_held`.
+    func lowerAgeGroup(ageGroup: String, reauthToken: String) async throws -> LowerAgeGroupResponse {
+        try await post("/api/v1/family/lower-age-group",
+                       body: LowerAgeGroupRequest(ageGroup: ageGroup, reauthToken: reauthToken),
+                       baseURL: config.authBaseURL)
+    }
+
+    /// `PUT /api/v1/family/store-install`: a minor's App Store install, as the
+    /// signed app transaction, kept by auth only to act on a parent's
+    /// withdrawal through the store. `kept` is false with a `reason` when auth
+    /// keeps nothing (an adult, or a parent who hasn't agreed to the notice
+    /// that covers it yet).
+    func putStoreInstall(signedAppTransaction: String) async throws -> StoreInstallResponse {
+        try await put("/api/v1/family/store-install",
+                      body: StoreInstallRequest(platform: "apple", signedAppTransaction: signedAppTransaction),
+                      baseURL: config.authBaseURL)
+    }
+
+    /// auth's public `GET /api/config` (camelCase, no envelope).
+    func getAuthConfig() async throws -> AuthPublicConfig {
+        try await get("/api/config", auth: false, baseURL: config.authBaseURL)
+    }
+
     // MARK: - Attestation (App Attest, mirrors android Dtos.kt attestation block)
 
     /// Reports which verifiers the auth backend has enabled. Clients
@@ -276,7 +308,8 @@ actor APIService {
                               auth: false,
                               baseURL: config.authBaseURL,
                               attestationToken: attest,
-                              extraHeaders: ["X-Refresh-Token": refreshToken])
+                              extraHeaders: ["X-Refresh-Token": refreshToken],
+                              identifyDevice: true)
     }
 
     /// `POST /api/v1/auth/logout` on the auth server: ends this session, so its
@@ -580,12 +613,42 @@ actor APIService {
 
     // MARK: - Push
 
-    func registerAPNs(deviceId: String, apnsToken: String, bundleId: String, appVersion: String?) async throws {
+    /// `vermont`: whether a minor's device is in
+    /// Vermont, left out when there is nothing to say.
+    func registerAPNs(deviceId: String, apnsToken: String, bundleId: String, appVersion: String?,
+                      vermont: Bool? = nil) async throws {
         let _: EmptyResponse = try await post("/api/v1/push/apns-register",
                                               body: APNsRegisterRequest(deviceId: deviceId,
                                                                         apnsToken: apnsToken,
                                                                         bundleId: bundleId,
-                                                                        appVersion: appVersion))
+                                                                        appVersion: appVersion,
+                                                                        vermont: vermont))
+    }
+
+    /// The region Worker: whether this connection is in
+    /// Vermont, one yes or no. Asked for a minor only.
+    func getVermont() async throws -> Bool {
+        let answer: VermontAnswer = try await get(Self.vermontPath(), auth: false, baseURL: config.regionBaseURL)
+        return answer.vermont
+    }
+
+    /// The Worker's path. Debug builds (the development servers) may add the
+    /// development Worker's `?pretend=vermont|elsewhere` from the launch
+    /// argument `-VermontPretend`, for the simulator's tests; no other build
+    /// can.
+    nonisolated static func vermontPath(defaults: UserDefaults = .standard) -> String {
+        #if DEBUG
+        if let pretend = defaults.string(forKey: "VermontPretend"), ["vermont", "elsewhere"].contains(pretend) {
+            return "/v1/vermont?pretend=\(pretend)"
+        }
+        #endif
+        return "/v1/vermont"
+    }
+
+    /// GET /api/v1/notifications/preferences: what the app's own gate needs of
+    /// it, the kinds a minor in Vermont turned on.
+    func getNotificationPreferences() async throws -> NotificationPreferences {
+        try await get("/api/v1/notifications/preferences")
     }
 
     func unregisterAPNs(deviceId: String) async throws {
@@ -637,11 +700,12 @@ actor APIService {
         return try await execute(req)
     }
 
-    private func post<T: Decodable, B: Encodable>(_ path: String, body: B, auth: Bool = true, baseURL: String? = nil, attestationToken: String? = nil, extraHeaders: [String: String]? = nil) async throws -> T {
+    private func post<T: Decodable, B: Encodable>(_ path: String, body: B, auth: Bool = true, baseURL: String? = nil, attestationToken: String? = nil, extraHeaders: [String: String]? = nil, identifyDevice: Bool = false) async throws -> T {
         var req = URLRequest(url: URL(string: (baseURL ?? config.apiBaseURL) + path)!)
         req.httpMethod = "POST"
         req.httpBody = try encoder.encode(body)
-        try addHeaders(to: &req, auth: auth, attestationToken: attestationToken, extraHeaders: extraHeaders)
+        try addHeaders(to: &req, auth: auth, attestationToken: attestationToken, extraHeaders: extraHeaders,
+                       identifyDevice: identifyDevice)
         return try await execute(req)
     }
 
@@ -669,26 +733,57 @@ actor APIService {
         return try await execute(req)
     }
 
-    private func addHeaders(to req: inout URLRequest, auth: Bool, attestationToken: String? = nil, extraHeaders: [String: String]? = nil) throws {
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(config.userAgent, forHTTPHeaderField: "User-Agent")
+    private func addHeaders(to req: inout URLRequest, auth: Bool, attestationToken: String? = nil, extraHeaders: [String: String]? = nil,
+                            identifyDevice: Bool = false) throws {
+        var token: String?
         if auth {
-            guard let token = keychain.getString(for: .accessToken) else {
+            guard let stored = keychain.getString(for: .accessToken) else {
                 throw APIError(code: "unauthorized", message: "No access token")
             }
+            token = stored
+        }
+        Self.applyHeaders(to: &req, token: token, identifyDevice: identifyDevice, deviceUA: config.userAgent,
+                          anonymousUA: config.anonymousUserAgent, attestationToken: attestationToken,
+                          extraHeaders: extraHeaders)
+    }
+
+    /// The headers every APIService request carries: JSON, the User-Agent
+    /// `applyUserAgent` picks, the bearer only when there is a token, and the
+    /// call's own (the attestation, the refresh token).
+    nonisolated static func applyHeaders(to req: inout URLRequest, token: String?, identifyDevice: Bool,
+                                         deviceUA: String, anonymousUA: String, attestationToken: String? = nil,
+                                         extraHeaders: [String: String]? = nil) {
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyUserAgent(to: &req, auth: token != nil, identifyDevice: identifyDevice,
+                       deviceUA: deviceUA, anonymousUA: anonymousUA)
+        if let token {
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
         if let attestationToken {
             req.setValue(attestationToken, forHTTPHeaderField: "X-Attestation-Token")
         }
-        if let extraHeaders {
-            for (field, value) in extraHeaders {
-                req.setValue(value, forHTTPHeaderField: field)
-            }
+        for (field, value) in extraHeaders ?? [:] {
+            req.setValue(value, forHTTPHeaderField: field)
         }
     }
 
+    /// The User-Agent a request carries. The device's (`userAgent`: the model
+    /// and the iOS version) when it is signed in, or when it signs in or
+    /// refreshes (`identifyDevice`): auth names the session in the account's
+    /// device list from it. Every other request without a token creates no
+    /// session and names the app and its version only (`anonymousUserAgent`):
+    /// the region Worker's Vermont check, auth's public config, App Attest.
+    /// Track for iOS's rule.
+    nonisolated static func applyUserAgent(to request: inout URLRequest, auth: Bool, identifyDevice: Bool,
+                                           deviceUA: String, anonymousUA: String) {
+        request.setValue((auth || identifyDevice) ? deviceUA : anonymousUA, forHTTPHeaderField: "User-Agent")
+    }
+
     private func execute<T: Decodable>(_ req: URLRequest, attempt: Int = 0, didRefresh: Bool = false) async throws -> T {
+        // The language the screens show, on every request to auth and Note,
+        // sign-in included (`AppLanguage.headerField`).
+        var req = req
+        AppLanguage.addHeader(to: &req, hosts: [config.apiBaseURL, config.authBaseURL])
         let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse else {
             throw APIError(code: "network_error", message: "Invalid response")
@@ -1144,13 +1239,13 @@ struct APIError: Codable, LocalizedError {
         return Self.failedText
     }
 
-    static let failedText = "That didn't work. Please try again."
-    static let unreachableText = "Pingolin couldn't be reached. Check your connection and try again."
-    static let troubleText = "Pingolin is having trouble just now. Please try again in a moment."
-    static let tooManyText = "Too many tries just now. Please wait a moment and try again."
-    static let notAllowedText = "You don't have permission to do that."
-    static let goneText = "That isn't there any more."
-    static let planLimitText = "That's beyond what your plan includes."
+    static var failedText: String { String(localized: "That didn't work. Please try again.") }
+    static var unreachableText: String { String(localized: "Pingolin couldn't be reached. Check your connection and try again.") }
+    static var troubleText: String { String(localized: "Pingolin is having trouble just now. Please try again in a moment.") }
+    static var tooManyText: String { String(localized: "Too many tries just now. Please wait a moment and try again.") }
+    static var notAllowedText: String { String(localized: "You don't have permission to do that.") }
+    static var goneText: String { String(localized: "That isn't there any more.") }
+    static var planLimitText: String { String(localized: "That's beyond what your plan includes.") }
 
     /// The failures this app raises itself, in its own words.
     private static let lines: [String: String] = [
@@ -1493,6 +1588,83 @@ struct MeResponse: Decodable {
     /// What every active session of this account reads (post-quantum readiness): bit 2 of
     /// `note` = Note vault key v2 (`VaultV2Writes`). Nil from a server from before it.
     let pqReads: PqReadsResponse?
+    /// `minor`: nil for an adult, else a child's account and its
+    /// parent's approval. Note's page shows the waiting screen
+    /// itself; the app reads it for the store age checks.
+    let minor: MinorInfo?
+}
+
+/// /auth/me's `minor`: the age group, "awaiting_parent" or
+/// "approved", and who approved. As in the Track iOS app,
+/// every field is read on its own and one that doesn't read
+/// is left out, so it can never fail /auth/me; a `minor`
+/// that isn't an object reads as one with nothing in it.
+struct MinorInfo: Codable, Equatable {
+    var ageGroup: String?
+    var state: String?
+    var approvedBy: String?
+    var pendingRequest: Bool?
+    /// `store_install_wanted`: the approval in force covers
+    /// keeping this install's store id, so the app sends it.
+    var storeInstallWanted: Bool?
+
+    init(ageGroup: String? = nil, state: String? = nil, approvedBy: String? = nil, pendingRequest: Bool? = nil,
+         storeInstallWanted: Bool? = nil) {
+        self.ageGroup = ageGroup
+        self.state = state
+        self.approvedBy = approvedBy
+        self.pendingRequest = pendingRequest
+        self.storeInstallWanted = storeInstallWanted
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ageGroup, state, approvedBy, pendingRequest, storeInstallWanted
+    }
+
+    init(from decoder: Decoder) throws {
+        guard let c = try? decoder.container(keyedBy: CodingKeys.self) else {
+            self.init()
+            return
+        }
+        self.init(
+            ageGroup: (try? c.decodeIfPresent(String.self, forKey: .ageGroup)) ?? nil,
+            state: (try? c.decodeIfPresent(String.self, forKey: .state)) ?? nil,
+            approvedBy: (try? c.decodeIfPresent(String.self, forKey: .approvedBy)) ?? nil,
+            pendingRequest: (try? c.decodeIfPresent(Bool.self, forKey: .pendingRequest)) ?? nil,
+            storeInstallWanted: (try? c.decodeIfPresent(Bool.self, forKey: .storeInstallWanted)) ?? nil
+        )
+    }
+}
+
+struct LowerAgeGroupRequest: Encodable {
+    /// `age_group` and `reauth_token` under the encoder's convertToSnakeCase.
+    let ageGroup: String
+    let reauthToken: String
+}
+
+struct LowerAgeGroupResponse: Decodable {
+    let minor: MinorInfo?
+}
+
+struct StoreInstallRequest: Encodable {
+    let platform: String
+    /// `signed_app_transaction`: `AppTransaction`'s `jwsRepresentation`.
+    let signedAppTransaction: String
+}
+
+/// 200 `{"kept": true, "reason": null}`, or `kept` false with `reason`
+/// "parent_notice_pending" (not yet: sent again at the next launch) or
+/// "not_a_minor".
+struct StoreInstallResponse: Decodable {
+    let kept: Bool?
+    let reason: String?
+}
+
+/// What the app reads of auth's public `GET /api/config`.
+struct AuthPublicConfig: Decodable {
+    /// The significant changes; nil from
+    /// an auth that doesn't serve them.
+    let significantChanges: [SignificantChange]?
 }
 
 /// /auth/me `pq_reads`: the bits every active session of the account reports, per app.
@@ -1753,6 +1925,19 @@ struct APNsRegisterRequest: Encodable {
     let apnsToken: String
     let bundleId: String
     let appVersion: String?
+    /// Left out when nil (the synthesized encoder skips nil optionals).
+    var vermont: Bool? = nil
+}
+
+/// The region Worker's answer.
+struct VermontAnswer: Decodable {
+    let vermont: Bool
+}
+
+/// What the app reads of note-backend's notification preferences.
+struct NotificationPreferences: Decodable {
+    /// `minor_pushes_on`: the kinds a minor in Vermont turned on.
+    let minorPushesOn: [String]?
 }
 
 struct APNsUnregisterRequest: Encodable {

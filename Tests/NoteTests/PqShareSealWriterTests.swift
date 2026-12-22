@@ -50,10 +50,9 @@ final class PqShareSealWriterTests: XCTestCase {
         XCTAssertEqual(AuthManager.pqReadsToReport(holdsRoot: false, writersOn: true), 0)
     }
 
-    func testWritersAreOnForTheDevelopmentServersOnly() {
+    func testWritersAreOnForTheProductionAndDevelopmentServersAlike() {
         XCTAssertTrue(InvitationFinisher.pqSealWritersEnabled(apiBase: "https://api-note.pingolindev.com"))
-        XCTAssertFalse(InvitationFinisher.pqSealWritersEnabled(apiBase: "https://api-note.pingolin.com"))
-        XCTAssertFalse(InvitationFinisher.pqSealWritersEnabled(apiBase: "https://evil-pingolindev.com.example"))
+        XCTAssertTrue(InvitationFinisher.pqSealWritersEnabled(apiBase: "https://api-note.pingolin.com"))
     }
 
     /// The ML-DSA key's publication goes out under the names auth reads

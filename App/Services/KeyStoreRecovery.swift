@@ -41,7 +41,7 @@ final class KeyStoreRecovery: ObservableObject {
     static let shared = KeyStoreRecovery()
 
     /// The notice for a store that doesn't decode.
-    nonisolated static let syncNoticeText = "Sync error. Please sign in again."
+    nonisolated static var syncNoticeText: String { String(localized: "Sync error. Please sign in again.") }
 
     /// The SDK's calls, behind a seam for tests.
     struct Store {

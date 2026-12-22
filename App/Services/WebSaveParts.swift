@@ -237,7 +237,7 @@ final class WebSavePartsHandler: NSObject, WKScriptMessageHandlerWithReply {
     private let sharedRoot: URL?
     private let queue = DispatchQueue(label: "com.pingolin.note.save-parts")
     private let onFile: (URL) -> Void
-    private let onSharedDone: () -> Void
+    private let onSharedDone: (String?) -> Void
     /// Opens the document camera (DocumentScanner); answers once the person is done.
     private let onScan: ((@escaping (ScanOutcome) -> Void) -> Void)?
 
@@ -246,7 +246,7 @@ final class WebSavePartsHandler: NSObject, WKScriptMessageHandlerWithReply {
         dir: URL = FileManager.default.temporaryDirectory.appendingPathComponent("shell-save", isDirectory: true),
         shareDir: URL = FileManager.default.temporaryDirectory,
         sharedRoot: URL? = SharedInFiles.root,
-        onSharedDone: @escaping () -> Void = {},
+        onSharedDone: @escaping (String?) -> Void = { _ in },
         onScan: ((@escaping (ScanOutcome) -> Void) -> Void)? = nil,
         onFile: @escaping (URL) -> Void
     ) {
@@ -291,12 +291,16 @@ final class WebSavePartsHandler: NSObject, WKScriptMessageHandlerWithReply {
         }
         // The page has the files of a share: the next one waiting, if any, opens.
         let sharedDone = body.hasPrefix("{\"op\":\"shared-done\"")
+        // Which share: the page's message names its batch (`id`).
+        let doneBatch = sharedDone
+            ? ((try? JSONSerialization.jsonObject(with: Data(body.utf8))) as? [String: Any])?["id"] as? String
+            : nil
         queue.async { [parts, shareDir, sharedRoot, onFile, onSharedDone] in
             let (answer, shared) = parts.handle(body, shareDir: shareDir, sharedRoot: sharedRoot)
             DispatchQueue.main.async {
                 if let shared { onFile(shared) }
                 replyHandler(answer, nil)
-                if sharedDone { onSharedDone() }
+                if sharedDone { onSharedDone(doneBatch) }
             }
         }
     }

@@ -347,10 +347,10 @@ final class SharesInboxStore: ObservableObject {
         return !(CanonicalId.same(row.userId, me) || opensUnder(row, vaults: vaults))
     }
 
-    private static let notConfirmed = "This share couldn't be confirmed as coming from its sender, so it wasn't opened. Ask them to share it again."
-    private static let forged = "This share couldn't be confirmed as coming from its sender, so it wasn't opened. Check with them another way before trusting a new copy."
-    private static let damaged = "This share is damaged, so it couldn't be opened. Ask the sender to share it again."
-    private static let outOfDate = "This share is out of date, so it wasn't opened. Ask the sender to share it again."
+    private static var notConfirmed: String { String(localized: "This share couldn't be confirmed as coming from its sender, so it wasn't opened. Ask them to share it again.") }
+    private static var forged: String { String(localized: "This share couldn't be confirmed as coming from its sender, so it wasn't opened. Check with them another way before trusting a new copy.") }
+    private static var damaged: String { String(localized: "This share is damaged, so it couldn't be opened. Ask the sender to share it again.") }
+    private static var outOfDate: String { String(localized: "This share is out of date, so it wasn't opened. Ask the sender to share it again.") }
 
     /// The verdict for every inbound share, decided before any key material is
     /// touched. A share is refused (never unwrapped, decrypted or published)

@@ -40,6 +40,7 @@ enum ExtensionPreviousVaultKeys {
         request.timeoutInterval = min(8, left - 0.5)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        AppLanguage.addHeader(to: &request, hosts: [authBase])
         guard let (data, response) = try? await transport.send(request), response.statusCode == 200,
               let rows = (FinisherAPI.payload(data) as? [String: Any])?["identities"] as? [Any]
         else { return [] }

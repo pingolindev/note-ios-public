@@ -54,12 +54,15 @@ struct PremiumSheet: View {
     // No "unlimited notes" row: the free plan has unlimited notes too, so it
     // doesn't distinguish the plans. Storage is the headline difference.
     private let features: [Feature] = [
-        Feature(icon: "internaldrive", title: "10 GB attachment storage",
-                detail: "Free plan caps at 100 MB total."),
-        Feature(icon: "person.2.fill", title: "Share notes and notebooks",
-                detail: "Only the people you share with can read them."),
-        Feature(icon: "bell.fill", title: "Reminders",
-                detail: "Push and email notifications on a schedule."),
+        Feature(icon: "internaldrive", title: String(localized: "10 GB attachment storage"),
+                detail: String(localized: "Free plan caps at 100 MB total.")),
+        // The free plan shares 3 notes, 2 people each, and keeps
+        // 10 reminders (the server's limits):
+        // Premium is notebooks and no limits.
+        Feature(icon: "person.2.fill", title: String(localized: "Unlimited sharing, notebooks included"),
+                detail: String(localized: "Free plan caps at 3 shared notes, 2 people each.")),
+        Feature(icon: "bell.fill", title: String(localized: "Unlimited reminders"),
+                detail: String(localized: "Push and email notifications on a schedule.")),
     ]
 
     /// Optional emphasis for the sheet. When set, a short context line is
@@ -87,7 +90,7 @@ struct PremiumSheet: View {
         var contextLine: String {
             switch self {
             case .storage:
-                return "You've reached the 100 MB free storage limit for attachments. Premium raises it to 10 GB."
+                return String(localized: "You've reached the 100 MB free storage limit for attachments. Premium raises it to 10 GB.")
             }
         }
 
@@ -235,9 +238,7 @@ struct PremiumSheet: View {
     /// itself, so what is left here is the renewal behaviour and the links.
     private var subscriptionTerms: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Subscriptions renew automatically unless auto-renew is turned off at "
-                 + "least 24 hours before the end of the current period. Manage or cancel "
-                 + "in your Apple account settings.")
+            Text("Subscriptions renew automatically unless auto-renew is turned off at least 24 hours before the end of the current period. Manage or cancel in your Apple account settings.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -248,11 +249,12 @@ struct PremiumSheet: View {
             // under the 44pt floor. The same treatment as LoginView's links;
             // the accessibility audit covers that screen, not this one.
             HStack(spacing: 18) {
-                Link("Terms of Use", destination: StoreKitManager.Legal.terms)
+                // In the app's language once the website serves it (LegalLink).
+                LegalLink(document: .terms) { Text("Terms of Use") }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("premium-terms-link")
-                Link("Privacy Policy", destination: StoreKitManager.Legal.privacy)
+                LegalLink(document: .privacy) { Text("Privacy Policy") }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("premium-privacy-link")
@@ -329,7 +331,7 @@ struct PremiumSheet: View {
             print("[Note] Purchase eligibility check failed: \(error)")
             eligibility = ApplePurchaseEligibility(
                 canPurchase: false,
-                reason: "We could not check your subscription. Please try again in a moment.",
+                reason: String(localized: "We could not check your subscription. Please try again in a moment."),
                 existingProvider: nil)
         }
     }
@@ -337,7 +339,7 @@ struct PremiumSheet: View {
     private func buy(_ product: Product) async {
         purchaseError = nil
         guard let userID = AuthManager.shared.currentUser?.id else {
-            purchaseError = "Please sign in again to subscribe."
+            purchaseError = String(localized: "Please sign in again to subscribe.")
             return
         }
         switch await store.purchase(product, userID: userID) {
@@ -347,7 +349,7 @@ struct PremiumSheet: View {
             // Dismissing the App Store sheet is not a failure.
             break
         case .pending:
-            purchaseError = "Your purchase needs approval. It will activate once approved."
+            purchaseError = String(localized: "Your purchase needs approval. It will activate once approved.")
         case .failed(let message):
             purchaseError = message
         }
@@ -366,6 +368,6 @@ struct PremiumSheet: View {
     /// app's own reason when it set one (a check that failed), else that it
     /// already has a subscription.
     nonisolated static func notEligibleLine(_ eligibility: ApplePurchaseEligibility) -> String {
-        eligibility.reason ?? "You already have a subscription for this."
+        eligibility.reason ?? String(localized: "You already have a subscription for this.")
     }
 }

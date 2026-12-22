@@ -36,6 +36,26 @@ final class PrivacyManifestTests: XCTestCase {
         ])
     }
 
+    /// What the app collects, as the manifest says: the device id,
+    /// and the user id that a minor's App Store app transaction
+    /// carries. Both linked, for app functionality, never tracking.
+    func testTheAppDeclaresWhatItCollects() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+        let object = try PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil)
+        let types = try XCTUnwrap((object as? [String: Any])?["NSPrivacyCollectedDataTypes"] as? [[String: Any]])
+        var declared: [String: [String]] = [:]
+        for type in types {
+            let name = try XCTUnwrap(type["NSPrivacyCollectedDataType"] as? String)
+            XCTAssertEqual(type["NSPrivacyCollectedDataTypeLinked"] as? Bool, true, name)
+            XCTAssertEqual(type["NSPrivacyCollectedDataTypeTracking"] as? Bool, false, name)
+            declared[name] = type["NSPrivacyCollectedDataTypePurposes"] as? [String]
+        }
+        XCTAssertEqual(declared, [
+            "NSPrivacyCollectedDataTypeDeviceID": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
+            "NSPrivacyCollectedDataTypeUserID": ["NSPrivacyCollectedDataTypePurposeAppFunctionality"],
+        ])
+    }
+
     /// The share extension and the widgets read the app group's UserDefaults
     /// (`SharedAppGroup`), and nothing else on Apple's list.
     func testEachExtensionCarriesItsOwn() throws {

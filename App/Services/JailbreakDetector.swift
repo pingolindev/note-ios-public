@@ -45,12 +45,12 @@ enum JailbreakDetector {
         return Result(isJailbroken: false, reasons: [])
         #else
 
-        if hasJailbreakFiles() { reasons.append("Jailbreak files present") }
-        if hasJailbreakURLSchemes() { reasons.append("Jailbreak URL scheme registered") }
-        if canWriteOutsideSandbox() { reasons.append("System paths writable") }
-        if canForkProcess() { reasons.append("fork() succeeds (sandboxed apps cannot)") }
-        if hasSuspiciousDyldImages() { reasons.append("Suspicious dyld image loaded") }
-        if hasOpenSSHPort() { reasons.append("OpenSSH port open") }
+        if hasJailbreakFiles() { reasons.append(String(localized: "Jailbreak files present")) }
+        if hasJailbreakURLSchemes() { reasons.append(String(localized: "Jailbreak URL scheme registered")) }
+        if canWriteOutsideSandbox() { reasons.append(String(localized: "System paths writable")) }
+        if canForkProcess() { reasons.append(String(localized: "fork() succeeds (sandboxed apps cannot)")) }
+        if hasSuspiciousDyldImages() { reasons.append(String(localized: "Suspicious dyld image loaded")) }
+        if hasOpenSSHPort() { reasons.append(String(localized: "OpenSSH port open")) }
 
         return Result(isJailbroken: !reasons.isEmpty, reasons: reasons)
         #endif

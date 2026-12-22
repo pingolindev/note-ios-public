@@ -34,15 +34,24 @@ enum ReminderManager {
         _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
     }
 
-    /// Mirror a server-side reminder into a local notification.
+    /// Mirror a server-side reminder into a local notification. A
+    /// minor whose device is in Vermont gets one only with reminders
+    /// turned on, and one due from 00:00 until 06:01 shows at 06:01.
+    @MainActor
     static func schedule(reminder: ReminderDto, noteTitle: String) {
-        guard let date = parseTriggerAt(reminder.triggerAt) else { return }
+        guard let due = parseTriggerAt(reminder.triggerAt) else { return }
         cancel(id: reminder.id)
+        let date: Date
+        switch MinorPushes.shared.post(.reminders, at: due) {
+        case .never: return
+        case .at(let morning): date = morning
+        case .asIs: date = due
+        }
         let content = UNMutableNotificationContent()
         content.title = NotificationDetail.reminderTitle(
             AppConfiguration.shared.notificationDetail, noteTitle: noteTitle
         )
-        content.body = "Reminder"
+        content.body = String(localized: "Reminder")
         content.sound = .default
         content.userInfo = ["itemId": reminder.itemId, "reminderId": reminder.id]
         let components = Calendar.current.dateComponents(

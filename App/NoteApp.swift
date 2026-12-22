@@ -65,6 +65,17 @@ struct NoteApp: App {
                     // this running before launch finishes, or a transaction
                     // delivered at launch is missed.
                     StoreKitManager.shared.startObservingTransactions()
+                    // A parent's answer to a significant change can arrive at
+                    // any time while the app runs.
+                    StoreAgeCheck.shared.startListening()
+                    #if DEBUG
+                    // A simulator check of the helpline links: the link,
+                    // handed to the system as the shell hands a tapped one.
+                    if let link = UserDefaults.standard.string(forKey: "OpenPhoneLinkAtLaunch"),
+                       let url = URL(string: link), WebShellModel.isPhoneLink(url) {
+                        WebShellModel.openPhoneLink(url)
+                    }
+                    #endif
                     await authManager.checkExistingSession()
                     // A check still waiting for the first unlock when this
                     // window went away has no answer yet: nothing here runs
@@ -76,8 +87,15 @@ struct NoteApp: App {
                     // SharedAppGroup.isSignedIn).
                     SharedAppGroup.isSignedIn = authManager.isAuthenticated
                     WidgetCenter.shared.reloadAllTimelines()
+                    // The store age checks: the first launch
+                    // after install (signed in or not), then
+                    // once a year, and a significant change
+                    // a parent or an adult has to answer.
+                    StoreAgeCheck.shared.trigger(.launch)
                     if authManager.isAuthenticated {
-                        await pushManager.requestAuthorization()
+                        // The usual permission ask, except for a minor whose
+                        // device is in Vermont (MinorPushes).
+                        await MinorPushes.shared.prepareNotifications()
                         QuotaManager.shared.refresh()
                         // Only now, because reporting needs a session. Re-reports
                         // whatever the App Store still considers current, which
@@ -93,7 +111,7 @@ struct NoteApp: App {
                     SharedAppGroup.isSignedIn = isAuthed
                     WidgetCenter.shared.reloadAllTimelines()
                     if isAuthed {
-                        Task { await pushManager.requestAuthorization() }
+                        Task { await MinorPushes.shared.prepareNotifications() }
                         QuotaManager.shared.refresh()
                         // A fresh sign-in on a device that already holds a
                         // purchase: report it now rather than waiting for the
@@ -106,6 +124,10 @@ struct NoteApp: App {
                         // Drop cached tier so a stale "paid" badge can't
                         // survive into the next user's session.
                         QuotaManager.shared.clear()
+                        // The store age screens go with the account, and so
+                        // does a minor's Vermont answer.
+                        StoreAgeCheck.shared.signedOut()
+                        MinorPushes.shared.signedOut()
                     }
                 }
                 // Raised at the root, not on the delete sheet: deleting logs
@@ -125,10 +147,17 @@ struct NoteApp: App {
                     Text(authManager.postDeletionNotice ?? "")
                 }
                 .onChange(of: scenePhase) { _, phase in
+                    // The store age checks, on every return to the foreground:
+                    // each starts only when it is due (StoreAgeRules.check).
+                    if phase == .active, !authManager.isCheckingSession {
+                        StoreAgeCheck.shared.trigger(.foreground)
+                    }
                     // Refresh tier + usage on every foreground so the cached
                     // plan tracks the current one without waiting for a 402.
                     // Mirrors android MainActivity.onCreate.
                     if phase == .active, authManager.isAuthenticated {
+                        // A minor's Vermont answer, when due (MinorPushes).
+                        Task { await MinorPushes.shared.foreground() }
                         QuotaManager.shared.refresh()
                         // Photos, videos or PDFs shared into Note while it was
                         // away open in a new note (SharedInFiles).
